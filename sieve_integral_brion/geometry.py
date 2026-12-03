@@ -1,6 +1,7 @@
 r"""
-Vertex cones of a polytope, the pairs of coordinates along which it has
-edges, and the grids which cut it into pieces.
+Computation of the vertex cone decomposition of a polytope, of the
+pairs `\{i, j\}` such that it has an edge parallel to `e_i - e_j`, and
+of the grids which cut it into pieces.
 
 A polytope `P \subset \RR_{>0}^d` is either full-dimensional (`k = d`), or
 lies on the hyperplane `\sum_j t_j = 1` (`k = d - 1`), where it is measured
@@ -194,6 +195,57 @@ def pulling(rays, k, facets, rows, ranks):
     return simplices
 
 
+def vertex_neighbours(polytope):
+    r"""
+    Return, for each vertex of ``polytope``, the increasing list of the
+    positions of the vertices joined to it by an edge.
+
+    Two vertices are joined by an edge when no third vertex lies on all the
+    facets through both. Sage's ``vertex_adjacency_matrix`` computes the
+    same data, but kept about 250 KB of address space at each call (Sage
+    11.0), which exhausted the memory of the processes that prepare many
+    pieces.
+
+    EXAMPLES::
+
+        sage: from sieve_integral_brion.geometry import vertex_neighbours
+        sage: box = Polyhedron(vertices=[(1, 1), (2, 1), (1, 3), (2, 3)])
+        sage: vertex_neighbours(box)
+        [[1, 2], [0, 3], [0, 3], [1, 2]]
+        sage: for P in (polytopes.cyclic_polytope(4, 8), polytopes.permutahedron(4)):
+        ....:     A = P.vertex_adjacency_matrix()
+        ....:     assert vertex_neighbours(P) == [A.nonzero_positions_in_row(i)
+        ....:                                     for i in range(A.nrows())]
+    """
+    k = polytope.dimension()
+    incidence = polytope.incidence_matrix().rows()
+    columns = [h.index() for h in polytope.inequality_generator()]
+
+    # the facets through each vertex, and the vertices on each facet, as bits
+    # facets[i] = sum_n 2^n over those n such that vertex i is on facet n
+    # on[n] = sum_i 2^i over those i such that facet n contains vertex i
+    facets = [sum(1 << n for n, h in enumerate(columns) if row[h]) for row in incidence]
+    on = [sum(1 << i for i, row in enumerate(incidence) if row[h]) for h in columns]
+
+    everything = (1 << len(facets)) - 1   # P as a face (all vertices)
+
+    neighbours = [[] for _ in facets]
+    for i, through_i in enumerate(facets):
+        for j in range(i + 1, len(facets)):
+            common = through_i & facets[j]
+            if common.bit_count() < k - 1:
+                continue   # for (i, j) to be neighbours, they must share at least k-1 facets
+            face = everything
+            while common:
+                low = common & -common   # least power of 2 in common
+                face &= on[low.bit_length() - 1]
+                common ^= low
+            if face == (1 << i) | (1 << j):
+                neighbours[i].append(j)
+                neighbours[j].append(i)
+    return neighbours
+
+
 def vertex_cones(polytope, centres, border):
     r"""
     Return the vertices of the rescaled polytope `P'` (``polytope`` with its
@@ -245,12 +297,12 @@ def vertex_cones(polytope, centres, border):
     k = d - 1 if border else d
     vertices = [tuple(QQ(c) / s for c, s in zip(v, centres))
                 for v in polytope.vertices_list()]
-    adjacency = polytope.vertex_adjacency_matrix()
+    adjacency = vertex_neighbours(polytope)
     incidence = polytope.incidence_matrix()
     inequalities = [h.index() for h in polytope.inequality_generator()]
     cones = []
     for i, vertex in enumerate(vertices):
-        neighbours = adjacency.nonzero_positions_in_row(i)
+        neighbours = adjacency[i]
         rays = [primitive([b - a for a, b in zip(vertex, vertices[j])])
                 for j in neighbours]
         if len(rays) == k:
@@ -416,11 +468,12 @@ def grid_lines(low, high, facteur):
     - ``facteur`` -- a real number `f > 1`, read as a rational number
       (``1.3`` as `13/10`).
 
-    OUTPUT: the increasing list of the lines, meaning the axis values that will be used to cut the polytopes.
+    OUTPUT: the increasing list of the lines, meaning the axis values
+    that will be used to cut the polytopes.
 
     EXAMPLES:
 
-    The multiples of `2^{-10}` nearest to `1.3^n`, `n \geq 1` lying below `3`
+    The multiples of `2^{-10}` nearest to `1.3^n`, `n \geq 1` lying below `3`;
     the first one lies below `1.3`::
 
         sage: from sieve_integral_brion.geometry import grid_lines
@@ -441,12 +494,61 @@ def grid_lines(low, high, facteur):
         n += 1
 
 
+def grid_parts(polytope, facteur):
+    r"""
+    Iterate over the full-dimensional pieces of ``polytope`` cut by
+    the grid of ratio ``facteur`` which starts at its lower corner,
+    one coordinate after another.
+
+    INPUT:
+
+    - ``polytope`` -- a polytope with positive coordinates.
+
+    - ``facteur`` -- a real number `f > 1`.
+
+    OUTPUT: an iterator.
+
+    EXAMPLES::
+
+        sage: from sieve_integral_brion.geometry import grid_parts
+        sage: cube = polytopes.hypercube(3) + vector((4, 4, 4))
+        sage: parts = grid_parts(cube, 1.3)
+        sage: next(parts).bounding_box()
+        ((3, 3, 3), (3993/1024, 3993/1024, 3993/1024))
+    """
+    d = polytope.ambient_dimension()
+    dimension = polytope.dimension()
+    mini, maxi = polytope.bounding_box()
+    equations = polytope.equations_list()
+    lines = [grid_lines(QQ(mini[j]), QQ(maxi[j]), facteur) for j in range(d)]
+
+    def parts(piece, j):
+        # the pieces of ``piece`` cut along the coordinates j, j + 1, ...
+        if j == d:
+            yield piece
+            return
+        cuts = []
+        if lines[j]:
+            column = [QQ(v[j]) for v in piece.vertices_list()]
+            low, high = min(column), max(column)
+            cuts = [line for line in lines[j] if low < line < high]
+        if not cuts:
+            yield from parts(piece, j + 1)
+            return
+        inequalities = piece.inequalities_list()
+        for a, b in zip([low] + cuts, cuts + [high]):
+            above = [-a] + [int(i == j) for i in range(d)]
+            below = [b] + [-int(i == j) for i in range(d)]
+            part = Polyhedron(ieqs=inequalities + [above, below], eqns=equations, base_ring=QQ)
+            if part.dimension() == dimension:  # drop the pieces of zero volume
+                yield from parts(part, j + 1)
+
+    return parts(polytope, 0)
+
+
 def grid_pieces(polytope, facteur):
     r"""
-    Return the pieces of ``polytope`` cut by the grid of ratio ``facteur``
-    which starts at its lower corner, one coordinate after another.
-
-    The pieces of lower dimension are dropped.
+    Return the list of pieces yielded by :func:`grid_parts`.
 
     INPUT:
 
@@ -466,30 +568,4 @@ def grid_pieces(polytope, facteur):
         sage: len(pieces), sum(piece.volume() for piece in pieces)
         (8, 8)
     """
-    d = polytope.ambient_dimension()
-    dimension = polytope.dimension()
-    mini, maxi = polytope.bounding_box()
-    equations = polytope.equations_list()
-    pieces = [polytope]
-    for j in range(d):
-        lines = grid_lines(QQ(mini[j]), QQ(maxi[j]), facteur)
-        if not lines:
-            continue
-        cut = []
-        for piece in pieces:
-            column = [QQ(v[j]) for v in piece.vertices_list()]
-            low, high = min(column), max(column)
-            cuts = [line for line in lines if low < line < high]
-            if not cuts:
-                cut.append(piece)
-                continue
-            inequalities = piece.inequalities_list()
-            for a, b in zip([low] + cuts, cuts + [high]):
-                above = [-a] + [int(i == j) for i in range(d)]
-                below = [b] + [-int(i == j) for i in range(d)]
-                part = Polyhedron(ieqs=inequalities + [above, below],
-                                  eqns=equations, base_ring=QQ)
-                if part.dimension() == dimension:
-                    cut.append(part)
-        pieces = cut
-    return pieces
+    return list(grid_parts(polytope, facteur))

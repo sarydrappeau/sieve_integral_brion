@@ -23,19 +23,43 @@ import dataclasses
 from sage.geometry.polyhedron.constructor import Polyhedron
 from sage.rings.rational_field import QQ
 from sage.rings.real_arb import RealBallField
+from sage.rings.real_mpfr import RR
 
 from .dde import BuchstabB
-from .evaluate import counts, integrate_piece
+from .evaluate import AUTO_FACTEURS, Problem, Refine, counts, inequalities, integrate_pieces
 from .inputs import (as_polytope, check_positive_orthant, eqn_sum_one, is_polytope_on_sum1,
                      parse_polynomial, variable_indices)
 from .integrand import (ChebyshevAffineFactor, ChebyshevRatioFactor, Integrand,
                         with_essential_forms)
-from .pieces import PLAIN, prepare_piece
+from .pieces import PLAIN
 from .segments import closed_form_integral
 
 # B is computed with these bits above the precision, to mitigate the error loss
 # coming from its coefficients
 BUCHSTAB_EXTRA_BITS = 10
+
+
+def grids(facteur):
+    r"""
+    Return the ratios of the grids which may cut a polytope for ``facteur``.
+
+    EXAMPLES::
+
+        sage: from sieve_integral_brion.api import grids
+        sage: grids("auto"), grids(None), grids(1.3)
+        ((4, 2.5, 1.6, 1.3, 1.15), (), (1.30000000000000,))
+        sage: grids(1)
+        Traceback (most recent call last):
+        ...
+        ValueError: The balancing parameter must be greater than 1.
+    """
+    if facteur is None:
+        return ()
+    if isinstance(facteur, str) and facteur == "auto":
+        return AUTO_FACTEURS
+    if QQ(RR(facteur)) <= 1:
+        raise ValueError("The balancing parameter must be greater than 1.")
+    return (facteur,)
 
 
 def integrate_many(tasks, processes=None, field=None, verbose=0):
@@ -45,23 +69,24 @@ def integrate_many(tasks, processes=None, field=None, verbose=0):
     INPUT:
 
     - ``tasks`` -- tuples ``(ieqs, eqns, integrand, options)``: a polytope
-      by its inequalities and equations (either no equations, or that of
-      `\sum_j t_j = 1`), in the open positive orthant, an
+      by its inequalities and equations (either none, or that of `\sum_j t_j =
+      1`), in the open positive orthant, an
       :class:`~sieve_integral_brion.integrand.Integrand`, and a dictionary
-      with the key ``"precision"``, the integer `p`: each polytope is taken
-      as one piece, whose error is at most `2^{-p}`. The polytopes of
-      dimension at most `1` are integrated in closed form, and those of
-      lower dimension than their space are left out.
+      with the keys ``"precision"``, the integer `p` (the error on each piece
+      is at most `2^{-p}`), and optionally ``"facteur"`` (default:
+      ``"auto"``), as in :func:`sieve_integral`. The polytopes of dimension
+      at most `1` are integrated in closed form (with no cutting), and those
+      of lower dimension than their space are left out.
 
-    - ``processes`` (default: ``None``) -- to be implemented in the next
-      commit (the computation is not parallelized in this one yet).
+    - ``processes`` (default: ``None``) -- as in :func:`sieve_integral`.
 
     - ``field`` (default: ``None``) -- the ball field of the result, by
       default that of the largest precision of the tasks.
 
-    - ``verbose`` (default: 0) -- if positive, print the numbers of nodes,
-      of nodes computed again at a higher precision, of singular nodes and
-      of reconfigurations of the rule.
+    - ``verbose`` (default: 0) -- if positive, print the numbers of pieces,
+      of nodes, of nodes computed again at a higher precision, of singular
+      nodes and of reconfigurations of the rule, and the times of
+      preparation and evaluation, added up over the processes.
 
     EXAMPLES:
 
@@ -89,8 +114,7 @@ def integrate_many(tasks, processes=None, field=None, verbose=0):
     """
     if field is None:
         field = RealBallField(max((options["precision"] for *_, options in tasks), default=20))
-    values = []
-    before = dict(counts)
+    values, roots = [], []
     for ieqs, eqns, integrand, options in tasks:
         polytope = Polyhedron(ieqs=ieqs, eqns=eqns or None, base_ring=QQ)
         border = bool(eqns)
@@ -101,38 +125,40 @@ def integrate_many(tasks, processes=None, field=None, verbose=0):
         if k <= 1:
             values.append(closed_form_integral(polytope, border, integrand, precision, field))
             continue
-        integrand = with_essential_forms(integrand, border)
-        piece = prepare_piece(polytope, border, precision, integrand)
-        values.append(integrate_piece(piece, field, polytope, border, integrand))
+        ratios = grids(options.get("facteur", "auto"))
+        problem = Problem(with_essential_forms(integrand, border), border, precision, field)
+        roots.append(Refine(problem, inequalities(polytope), ratios))
+    before = dict(counts)
+    values += integrate_pieces(roots, processes)
     if verbose > 0:
         change = {name: counts[name] - before[name] for name in counts}
-        print(f"integrate_many: {change['nodes']} nodes, {change['retried']} computed "
-              f"again, {change['singular']} singular, {change['reconfigured']} "
-              f"reconfigurations")
-    # added smallest first, with 64 more bits than the field, for the
-    # rounding of the sum
+        print(f"integrate_many: {change['pieces']} pieces by the rule and "
+              f"{change['trivial']} by their trivial bound, {change['nodes']} nodes, "
+              f"{change['retried']} computed again, {change['singular']} singular, "
+              f"{change['reconfigured']} reconfigurations; preparation "
+              f"{change['prepare']:.2f} s, evaluation {change['evaluate']:.2f} s")
+    # added smallest first, in an order which does not depend on the
+    # processes, with 64 more bits than the field, for the rounding of the sum
     wide = RealBallField(field.precision() + 64)
     values.sort(key=lambda v: (abs(v.mid()), v.mid(), v.rad()))
     return field(sum((wide(v) for v in values), wide.zero()))
 
 
-def polytope_task(polytope, border, integrand, precision):
+def polytope_task(polytope, border, integrand, precision, facteur):
     r"""
     Return the task of :func:`integrate_many` for ``integrand`` on ``polytope``.
     """
     eqns = [eqn_sum_one(polytope.ambient_dimension())] if border else []
-    return (polytope.inequalities_list(), eqns, integrand, {"precision": precision})
+    return (polytope.inequalities_list(), eqns, integrand,
+            {"precision": precision, "facteur": facteur})
 
 
-def weighted_polytope(polytope_data, facteur):
+def weighted_polytope(polytope_data):
     r"""
     Return the polytope of ``polytope_data``, its variables, and whether it
     lies on `\sum_j t_j = 1`, ``None`` if it is empty, after checking it
-    and ``facteur`` for the functions with a weight.
+    for the functions with a weight.
     """
-    if facteur is not None:
-        # Cutting the polytope into pieces is planned for later.
-        raise NotImplementedError("only facteur=None is supported")
     polytope, variables = as_polytope(polytope_data)
     if polytope.is_empty():
         return polytope, variables, None
@@ -140,8 +166,8 @@ def weighted_polytope(polytope_data, facteur):
     return polytope, variables, is_polytope_on_sum1(polytope)
 
 
-def sieve_integral(polytope_data, precision=20, facteur=None, processes=None,
-                   verbose=0, engine=None):
+def sieve_integral(polytope_data, precision=20, facteur="auto", processes=None,
+                   verbose=0):
     r"""
     Return a RealBall containing `\int_P dt_1 \cdots dt_k/(t_1 \cdots t_d)`.
 
@@ -153,31 +179,41 @@ def sieve_integral(polytope_data, precision=20, facteur=None, processes=None,
     - ``polytope_data`` -- a polytope, or an iterable of symbolic linear
       equalities and inequalities.
 
-    - ``precision`` (default: 20) -- the integer `p`: the error bound is at
-      most `2^{1-p}`.
+    - ``precision`` (default: 20) -- the integer `p`: the error on each
+      piece is at most `2^{-p}`, so that the final error bound grows with the
+      number of pieces, as in the ``sieve_integral`` library.
 
-    - ``facteur`` (default: ``None``) -- ``None``: for now, the polytope is
-      not cut into pieces, unlike to the ``sieve_integral`` library.
+    - ``facteur`` (default: ``"auto"``) -- how the polytope is cut
+      into pieces: ``"auto"`` means by the grids of ratios
+      ``AUTO_FACTEURS``, namely `4, 2.5, 1.6, 1.3, 1.15` in turn and
+      so long as its cost drops (including the cost of its
+      preparation, see :func:`~sieve_integral_brion.evaluate.refine`);
+      if ``facteur`` is a number `f > 1`, we cut by the grid of ratio
+      `f` (see :func:`~sieve_integral_brion.geometry.grid_pieces`);
+      while if ``facteur`` is ``None`` we don't cut at all.
 
-    - ``processes`` (default: ``None``) -- ignored for now: the computation
-      is not parallelized.
+    - ``processes`` (default: ``None``) -- the number of worker processes,
+      ``NUM_PROCESSORS`` (the number of cores minus one) if ``None``; with
+      `1`, the pieces are integrated in this process.
 
     - ``verbose`` (default: 0) -- if positive, print the counts of
       :func:`integrate_many`, then the value.
-
-    - ``engine`` (default: ``None``) -- ignored for now.
 
     OUTPUT: a ball of ``RealBallField(precision)``.
 
     EXAMPLES:
 
-    On a rectangle, it is a product of logarithms::
+    On a rectangle, it is a product of logarithms; the grid of ratio `1.3`
+    cuts it into `15` pieces::
 
         sage: from sieve_integral_brion.api import sieve_integral
         sage: box = Polyhedron(vertices=[(1, 1), (2, 1), (1, 3), (2, 3)])
         sage: value = sieve_integral(box, precision=50)
         sage: R = RealBallField(100)
         sage: value.overlaps(R(2).log() * R(3).log()), value.rad() < 2^-49
+        (True, True)
+        sage: value = sieve_integral(box, precision=50, facteur=1.3, processes=1)
+        sage: value.overlaps(R(2).log() * R(3).log()), value.rad() < 15 * 2^-49
         (True, True)
 
     On a polytope of `t_1 + t_2 + t_3 = 1`, the integral is `\frac12
@@ -201,9 +237,6 @@ def sieve_integral(polytope_data, precision=20, facteur=None, processes=None,
         is a hypothesis of the method, but its coordinate number 0 goes down
         to 0.
     """
-    if facteur is not None:
-        # Cutting the polytope into pieces is planned for a later commit.
-        raise NotImplementedError("only facteur=None is supported")
     polytope, _ = as_polytope(polytope_data)
     field = RealBallField(precision)
     if polytope.is_empty():
@@ -219,7 +252,7 @@ def sieve_integral(polytope_data, precision=20, facteur=None, processes=None,
         ratio = b * (1 - a) / (a * (1 - b)) if border else b / a
         # arb.log tends to deteriorate radius, so we raise precision for safety
         return field(RealBallField(precision + 64)(ratio).log())
-    value = integrate_many([polytope_task(polytope, border, PLAIN, precision)],
+    value = integrate_many([polytope_task(polytope, border, PLAIN, precision, facteur)],
                            processes, field, verbose)
     if verbose > 0:
         print(f"sieve_integral returning {value}")
@@ -227,8 +260,7 @@ def sieve_integral(polytope_data, precision=20, facteur=None, processes=None,
 
 
 def sieve_integral_harman(polytope_data, buchstab_variables, integrand_polynomial_data=None,
-                          precision=20, facteur=None, processes=None, verbose=0,
-                          engine=None):
+                          precision=20, facteur="auto", processes=None, verbose=0):
     r"""
     Return a RealBall containing `\int_P B(t_r/t_s) F(t) \, dt_1 \cdots
     dt_k/(t_1 \cdots t_d)`, where `B(u) = u \omega(u)`, `\omega` being
@@ -255,10 +287,10 @@ def sieve_integral_harman(polytope_data, buchstab_variables, integrand_polynomia
       polynomial in `d` variables.
 
     - ``precision`` (default: 20) -- an integer `p`: the error bound is at
-      most `2^{-p}` on each part, plus the radii of the coefficients of `B`,
+      most `2^{-p}` on each piece, plus the radii of the coefficients of `B`,
       before the rounding of the result to ``precision`` bits.
 
-    - ``facteur``, ``processes``, ``engine`` -- as in :func:`sieve_integral`.
+    - ``facteur``, ``processes`` -- as in :func:`sieve_integral`.
 
     - ``verbose`` (default: 0) -- if positive, print the counts of
       :func:`integrate_many`.
@@ -298,7 +330,7 @@ def sieve_integral_harman(polytope_data, buchstab_variables, integrand_polynomia
         sage: value.overlaps((1 + K(2).log()) * K(2).log())
         True
     """
-    polytope, variables, border = weighted_polytope(polytope_data, facteur)
+    polytope, variables, border = weighted_polytope(polytope_data)
     d = polytope.ambient_dimension()
     indices = (None if buchstab_variables is None
                else variable_indices(buchstab_variables, variables))
@@ -310,13 +342,13 @@ def sieve_integral_harman(polytope_data, buchstab_variables, integrand_polynomia
     # the essential forms of F, computed once for all the parts
     integrand = with_essential_forms(Integrand(polynomial, nonnegative=polynomial is None), border)
     if indices is None:
-        return integrate_many([polytope_task(polytope, border, integrand, precision)],
+        return integrate_many([polytope_task(polytope, border, integrand, precision, facteur)],
                               processes, field, verbose)
     r, s = indices
     buchstab = BuchstabB(precision=precision + BUCHSTAB_EXTRA_BITS, expansion="chebyshev")
     mini, maxi = polytope.bounding_box()
     buchstab(maxi[r] / mini[s])
-    ieqs, eqns, _, options = polytope_task(polytope, border, integrand, precision)
+    ieqs, eqns, _, options = polytope_task(polytope, border, integrand, precision, facteur)
     tasks = []
     for start, end, coefficients in buchstab.chebyshev_approximants_list():
         start, end = QQ(start), QQ(end)
@@ -332,7 +364,7 @@ def sieve_integral_harman(polytope_data, buchstab_variables, integrand_polynomia
 
 
 def sieve_integral_factors(polytope_data, factors, polynomial=None, precision=20,
-                           working_precision=None, facteur=None, processes=None,
+                           working_precision=None, facteur="auto", processes=None,
                            verbose=0, nonnegative=False):
     r"""
     Return a RealBall containing `\int_P F(t) \prod_f P_f(L_f(t)) \, dt_1
@@ -341,8 +373,8 @@ def sieve_integral_factors(polytope_data, factors, polynomial=None, precision=20
     to take values in `[-1, 1]` on `P`.
 
     The polytope `P \subset \RR_{>0}^d` is either full-dimensional (`k =
-    d`), or on the hyperplane `\sum_j t_j = 1` (`k = d - 1`), and is taken
-    as one piece, or the integral is in closed form if `k \leq 1`.
+    d`), or on the hyperplane `\sum_j t_j = 1` (`k = d - 1`). If `k \leq
+    1`, the integral is in closed form.
 
     INPUT:
 
@@ -360,7 +392,8 @@ def sieve_integral_factors(polytope_data, factors, polynomial=None, precision=20
       `d` variables.
 
     - ``precision`` (default: 20) -- the integer `p`: the error bound is at
-      most `2^{-p}`, plus the radii of the coefficients of the factors.
+      most `2^{-p}` on each piece, plus the radii of the coefficients of the
+      factors.
 
     - ``working_precision`` (default: ``None``, meaning ``precision``) -- the
       precision of the result.
@@ -407,12 +440,12 @@ def sieve_integral_factors(polytope_data, factors, polynomial=None, precision=20
         ...
         ValueError: the argument of a Chebyshev series leaves [-1, 1] on the polytope
     """
-    polytope, variables, border = weighted_polytope(polytope_data, facteur)
+    polytope, variables, border = weighted_polytope(polytope_data)
     polynomial = parse_polynomial(polynomial, variables, polytope.ambient_dimension())
     field = RealBallField(precision if working_precision is None else working_precision)
     if border is None:
         return field.zero()
     chebyshev = tuple(ChebyshevAffineFactor(tuple(c), tuple(form)) for c, form in factors)
     integrand = Integrand(polynomial, chebyshev, nonnegative=nonnegative)
-    return integrate_many([polytope_task(polytope, border, integrand, precision)],
+    return integrate_many([polytope_task(polytope, border, integrand, precision, facteur)],
                           processes, field, verbose)

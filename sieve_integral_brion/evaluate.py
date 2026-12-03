@@ -21,8 +21,14 @@ tries perturbed centres (:func:`~sieve_integral_brion.pieces.perturbed_centres`)
 up to ``ATTEMPTS`` attempts in all. The random choices are seeded by the
 vertices of the piece (:func:`piece_rng`).
 
-The dictionary ``counts`` holds the numbers of nodes summed, of those
-computed again, of singular nodes, and of reconfigurations.
+A polytope is cut into pieces by :func:`integrate_pieces`, which runs
+:class:`Refine` tasks (prepare a polytope, and cut it or integrate it) and
+:class:`Chunk` tasks (sum the rule of a large piece over a range of its
+first index) on a pool of worker processes.
+
+The dictionary ``counts`` holds the numbers of pieces, of nodes summed, of
+those computed again, of singular nodes, of reconfigurations, and the times
+of preparation and evaluation.
 
 EXAMPLES:
 
@@ -51,13 +57,24 @@ AI DISCLOSURE:
 Claude Opus 5.5 wrote this module.
 
 """
+import dataclasses
+import heapq
+import itertools
+import os
 import random
+import time
+from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wait
+from dataclasses import dataclass
+from multiprocessing import get_context
 
+from sage.geometry.polyhedron.constructor import Polyhedron
 from sage.misc.misc_c import prod
+from sage.rings.rational_field import QQ
 
 from ._brion_sum_loader import load_brion_sum
-from .geometry import bad_pairs, primitive
-from .pieces import Trivial, perturbed_centres, prepare_piece
+from .geometry import bad_pairs, grid_lines, grid_parts, primitive
+from .inputs import eqn_sum_one
+from .pieces import DegreeTooHigh, Trivial, perturbed_centres, prepare_piece
 from .rules import conical_factors, next_config
 
 BrionSum = load_brion_sum().BrionSum
@@ -82,9 +99,34 @@ SINGULAR_FACTOR = 4
 # reconfigurations of the rule tried on a piece with a singular node
 ATTEMPTS = 4
 
-# since the module was loaded: the numbers of nodes summed by rule_sum, of
-# those computed again, of singular nodes, and of reconfigurations
-counts = {"nodes": 0, "retried": 0, "singular": 0, "reconfigured": 0}
+# the ratios of the grids tried in turn on a piece, with facteur="auto"
+AUTO_FACTEURS = (4, 2.5, 1.6, 1.3, 1.15)
+
+# the seconds of one unit of work (an operation on balls) in the
+# evaluation, measured on the examples; the cost of a piece is its work
+# plus the CPU time of its preparation, in these units
+SECONDS_PER_WORK = 1.1e-8
+
+# a piece whose work is below this many times the CPU time of its
+# preparation is not cut
+SMALL_PIECE = 3
+
+# the finer grids are not tried on a piece once a grid costs this many
+# times the piece
+GIVE_UP = 3 / 2
+
+# a piece of larger work is summed in chunks of about this work
+CHUNK_WORK = 2 * 10**7
+
+# the default number of worker processes
+NUM_PROCESSORS = max(1, (os.cpu_count() or 2) - 1)
+
+# since the module was loaded: the numbers of pieces integrated by the
+# rule and by their trivial bound, of nodes summed by rule_sum, of those
+# computed again, of singular nodes, of reconfigurations, and the seconds
+# spent preparing and evaluating pieces, added up over the processes
+counts = {"pieces": 0, "trivial": 0, "nodes": 0, "retried": 0, "singular": 0,
+          "reconfigured": 0, "prepare": 0.0, "evaluate": 0.0}
 
 
 class SingularNode(ArithmeticError):
@@ -148,11 +190,12 @@ def brion_sum(piece, prec, config=None):
                     tolerance_exponent=piece.tolerance_exponent)
 
 
-def rule_sum(piece, prec, config=None):
+def rule_sum(piece, prec, config=None, lo=0, hi=None):
     r"""
     Return the prefactor of ``piece`` times the sum of the rule of
-    ``config`` (by default, that of the piece) over its nodes, starting at
-    the precision ``prec``.
+    ``config`` (by default, that of the piece) over its nodes whose first
+    index lies in ``[lo, hi)`` (by default, all of them), starting at the
+    precision ``prec``.
 
     EXAMPLES:
 
@@ -188,8 +231,9 @@ def rule_sum(piece, prec, config=None):
         piece with vertices [(1/4, 3/4), (3/4, 1/4)]
     """
     config = piece.config if config is None else config
-    total, failed = brion_sum(piece, prec, config).run()
-    counts["nodes"] += prod(config.ms)
+    hi = config.ms[0] if hi is None else hi
+    total, failed = brion_sum(piece, prec, config).run(lo, hi)
+    counts["nodes"] += prod(config.ms[1:]) * (hi - lo)
     singular_prec = SINGULAR_FACTOR * prec
     for _ in range(ESCALATIONS):
         if not failed:
@@ -286,7 +330,7 @@ def integrate_piece(piece, field, polytope, border, integrand):
         (True, 1)
     """
     rng = piece_rng(polytope)
-    config = None
+    config = piece.config
     for attempt in range(1, ATTEMPTS + 1):
         try:
             return evaluate_piece(piece, field, config)
@@ -294,12 +338,401 @@ def integrate_piece(piece, field, polytope, border, integrand):
             singular = exc
         if attempt == ATTEMPTS:
             break
-        counts["reconfigured"] += 1
-        if attempt in (1, 2):
-            config = next_config(singular.config, attempt, bad_pairs(piece.generators), rng)
-        else:
-            piece = prepare_piece(polytope, border, piece.precision, integrand,
-                                  perturbed_centres(polytope, rng))
-            config = None
+        piece, config = reconfigure(piece, config, attempt, polytope, border, integrand, rng)
     raise ArithmeticError(f"singular nodes under {ATTEMPTS} configurations of the rule; "
                           f"the last attempt: {singular}")
+
+
+def reconfigure(piece, config, attempt, polytope, border, integrand, rng):
+    r"""
+    Return the piece and the configuration of the rule of the attempt
+    following ``attempt``, whose configuration ``config`` of the rule on
+    ``piece`` has singular nodes: see :func:`integrate_piece`.
+    """
+    counts["reconfigured"] += 1
+    if attempt in (1, 2):
+        return piece, next_config(config, attempt, bad_pairs(piece.generators), rng)
+    piece = prepare_piece(polytope, border, piece.precision, integrand,
+                          perturbed_centres(polytope, rng))
+    return piece, getattr(piece, "config", None)
+
+
+@dataclass(frozen=True)
+class Problem:
+    r"""
+    An integral cut into pieces by :func:`integrate_pieces`:
+
+    - its :class:`~sieve_integral_brion.integrand.Integrand`,
+    - whether its polytope lies on `\sum_j t_j = 1`,
+    - the integer `p` of the budget `2^{-p}` of each piece,
+    - and the field of the values.
+    """
+    integrand: object
+    border: bool
+    precision: int
+    field: object
+
+
+@dataclass(frozen=True)
+class Refine:
+    r"""
+    The task of integrating the polytope of inequalities ``ieqs`` of
+    ``problem``, or of cutting it into parts.
+
+    The polytope is prepared, then cut by the first of the grids of ratios
+    ``grids`` which lowers its cost; if there is none, it is integrated
+    whole. If it is already prepared, it is given as ``piece``, with the CPU
+    time ``seconds`` its preparation took. If it is not, and there is a
+    single grid (a fixed ``facteur``), it is cut by that grid without
+    comparing costs.
+    """
+    problem: Problem
+    ieqs: tuple
+    grids: tuple = ()
+    piece: object = None
+    seconds: float = 0.0
+
+    def polytope(self):
+        r"""
+        Return the polytope of the task.
+        """
+        d = len(self.ieqs[0]) - 1
+        return Polyhedron(ieqs=self.ieqs, eqns=[eqn_sum_one(d)] if self.problem.border else None,
+                          base_ring=QQ)
+
+
+@dataclass(frozen=True)
+class Chunk:
+    r"""
+    The task of summing the rule of ``config`` on ``piece`` of ``problem``
+    over its nodes of first index in ``[lo, hi)``; ``key`` names the piece.
+    """
+    problem: Problem
+    piece: object
+    config: object
+    lo: int
+    hi: int
+    key: int
+
+
+@dataclass(frozen=True)
+class Big:
+    r"""
+    The result of a :class:`Refine` task whose piece, prepared as
+    ``piece``, is to be summed in chunks.
+    """
+    piece: object
+
+
+@dataclass(frozen=True)
+class Singular:
+    r"""
+    The result of a :class:`Chunk` task with singular nodes, described by
+    ``message``.
+    """
+    message: str
+
+
+def inequalities(polytope):
+    r"""
+    Return the inequalities of ``polytope``, as a tuple of tuples.
+    """
+    return tuple(tuple(row) for row in polytope.inequalities_list())
+
+
+def prepared(polytope, problem):
+    r"""
+    Return ``polytope`` of ``problem``, prepared, and the seconds of CPU
+    time of its preparation.
+    """
+    start = time.process_time()
+    piece = prepare_piece(polytope, problem.border, problem.precision, problem.integrand)
+    return piece, time.process_time() - start
+
+
+def cost(piece, seconds):
+    r"""
+    Return the cost of ``piece``, prepared in ``seconds`` of CPU time: its
+    work plus the seconds, in units of work (``SECONDS_PER_WORK``).
+    """
+    return seconds / SECONDS_PER_WORK + (0 if isinstance(piece, Trivial) else piece.work)
+
+
+def prepared_parts(polytope, ratio, problem, limit):
+    r"""
+    Return the parts of ``polytope`` of ``problem`` cut by the grid of
+    ratio ``ratio``, prepared: their inequalities, pieces and seconds of
+    preparation; and their cost in all, their work plus the CPU time of
+    cutting and preparing them in units of work (``SECONDS_PER_WORK``).
+    The parts are cut one at a time
+    (:func:`~sieve_integral_brion.geometry.grid_parts`): as soon as the
+    cost exceeds ``limit``, return ``None`` and the cost so far.
+    """
+    start = time.process_time()
+    parts, work = [], 0
+    for part in grid_parts(polytope, ratio):
+        try:
+            piece, seconds = prepared(part, problem)
+        except DegreeTooHigh:
+            return None, float("inf")
+        parts.append((inequalities(part), piece, seconds))
+        work += 0 if isinstance(piece, Trivial) else piece.work
+        if work + (time.process_time() - start) / SECONDS_PER_WORK > limit:
+            return None, work + (time.process_time() - start) / SECONDS_PER_WORK
+    return parts, work + (time.process_time() - start) / SECONDS_PER_WORK
+
+
+def refine(task):
+    r"""
+    Run the :class:`Refine` task ``task``: return the list of the tasks of
+    the parts of its polytope, or the :class:`Big` piece, or the integral.
+
+    The polytope is cut by a grid when its parts cost less to compute
+    in all than the polytope as one piece (:func:`cost`,
+    :func:`prepared_parts`); the tasks of the parts carry them
+    prepared. Otherwise the next grid is tried, unless this one costs
+    more than ``GIVE_UP`` times the piece, or more than the previous
+    grid. A piece whose work is below ``SMALL_PIECE`` times the CPU
+    time of its preparation is not cut. As the costs are measured on
+    the spot, the returned pieces may change from one run to the
+    next. A polytope which needs a rule of degree above ``MAX_DEGREE``
+    is cut by the first grid without comparing costs.
+
+    EXAMPLES::
+
+        sage: from sieve_integral_brion.evaluate import Problem, Refine, inequalities, refine
+        sage: from sieve_integral_brion.pieces import PLAIN
+        sage: box = Polyhedron(vertices=[(1, 1), (2, 1), (1, 3), (2, 3)])
+        sage: problem = Problem(PLAIN, False, 30, RealBallField(30))
+        sage: refine(Refine(problem, inequalities(box))).overlaps(log(RBF(2)) * log(RBF(3)))
+        True
+
+    Cut by the grid of ratio `2.5`::
+
+        sage: tasks = refine(Refine(problem, inequalities(box), (2.5,)))
+        sage: [task.polytope().bounding_box() for task in tasks]
+        [((1, 1), (2, 5/2)), ((1, 5/2), (2, 3))]
+    """
+    problem = task.problem
+    polytope = task.polytope()
+    start = time.perf_counter()
+    grids, piece, seconds = task.grids, task.piece, task.seconds
+    if piece is None and len(grids) != 1:
+        try:
+            piece, seconds = prepared(polytope, problem)
+        except DegreeTooHigh:
+            if not grids:
+                raise
+    if piece is None:
+        # a fixed grid, or a polytope too wide for one rule
+        tasks = [Refine(problem, inequalities(part), grids[1:])
+                 for part in grid_parts(polytope, grids[0])]
+        counts["prepare"] += time.perf_counter() - start
+        return tasks
+    whole = cost(piece, seconds)
+    limit = GIVE_UP * whole
+    mini, maxi = polytope.bounding_box()
+    while (grids and not isinstance(piece, Trivial)
+           and piece.work >= SMALL_PIECE * seconds / SECONDS_PER_WORK):
+        ratio, grids = grids[0], grids[1:]
+        if not any(grid_lines(QQ(a), QQ(b), ratio) for a, b in zip(mini, maxi)):
+            continue    # the grid leaves the polytope whole
+        parts, total = prepared_parts(polytope, ratio, problem, limit)
+        if total < whole:
+            counts["prepare"] += time.perf_counter() - start
+            return [Refine(problem, ieqs, grids, piece=part, seconds=part_seconds)
+                    for ieqs, part, part_seconds in parts]
+        if parts is None:
+            break
+        limit = total
+    counts["prepare"] += time.perf_counter() - start
+    if isinstance(piece, Trivial):
+        counts["trivial"] += 1
+        return evaluate_piece(piece, problem.field)
+    if piece.work > CHUNK_WORK:
+        return Big(piece)
+    counts["pieces"] += 1
+    start = time.perf_counter()
+    value = integrate_piece(piece, problem.field, polytope, problem.border, problem.integrand)
+    counts["evaluate"] += time.perf_counter() - start
+    return value
+
+
+def sum_chunk(task):
+    r"""
+    Run the :class:`Chunk` task ``task``: return its sum (a real
+    ball), or :class:`Singular`.
+    """
+    piece = task.piece
+    start = time.perf_counter()
+    try:
+        value = rule_sum(piece, start_precision(piece, task.problem.field), task.config,
+                         task.lo, task.hi)
+    except SingularNode as exc:
+        return Singular(str(exc))
+    finally:
+        counts["evaluate"] += time.perf_counter() - start
+    return task.problem.field(value)
+
+
+def run_task(task):
+    r"""
+    Run ``task``, a :class:`Refine` or :class:`Chunk` task, and return its
+    result and the changes of ``counts`` it made.
+    """
+    before = dict(counts)
+    try:
+        result = refine(task) if isinstance(task, Refine) else sum_chunk(task)
+    finally:
+        changes = {key: counts[key] - before[key] for key in counts}
+        # we revert counts before handing back the result, to ensure the
+        # counting is done only once, in the original process.
+        counts.update(before)
+    return result, changes
+
+
+def chunks(problem, piece, config, key):
+    r"""
+    Return the :class:`Chunk` tasks of ``piece`` under ``config``: ranges of
+    the first index of work about ``CHUNK_WORK`` each.
+    """
+    m = config.ms[0]
+    count = max(1, min(m, -(-piece.work // CHUNK_WORK)))
+    bounds = [i * m // count for i in range(count + 1)]
+    return [Chunk(problem, piece, config, lo, hi, key) for lo, hi in zip(bounds, bounds[1:])]
+
+
+@dataclass
+class BigPiece:
+    r"""
+    The state, in the parent process, of a :class:`Big` piece summed in
+    chunks: the :class:`Refine` task it comes from, the piece and the
+    configuration of the rule of the current attempt, the chunks left, their
+    values, and the message of a singular chunk.
+    """
+    task: Refine
+    piece: object
+    config: object
+    attempt: int = 1
+    left: int = 0
+    values: list = dataclasses.field(default_factory=list)
+    singular: str = None
+    polytope: object = None
+    rng: object = None
+
+
+def integrate_pieces(roots, processes=None):
+    r"""
+    Return the values of the pieces into which the :class:`Refine` tasks
+    ``roots`` cut their polytopes, and their errors, as a list of balls.
+
+    The tasks run on a pool of ``processes`` worker processes (by
+    default ``NUM_PROCESSORS``), forked as soon as there are two
+    tasks, with at most ``2*processes`` tasks in flight; when
+    ``processes=1`` the computation is done this process. A
+    :class:`Refine` task returns the tasks of the parts of its
+    polytope, or integrates it, or returns it as a :class:`Big` piece,
+    whose rule is summed by :class:`Chunk` tasks; these run first. A
+    big piece with singular nodes is summed again with the next
+    configuration of the rule (:func:`reconfigure`), after all its
+    chunks are done.
+
+    EXAMPLES::
+
+        sage: from sieve_integral_brion.evaluate import (Problem, Refine, inequalities,
+        ....:                                            integrate_pieces)
+        sage: from sieve_integral_brion.pieces import PLAIN
+        sage: box = Polyhedron(vertices=[(1, 1), (2, 1), (1, 3), (2, 3)])
+        sage: problem = Problem(PLAIN, False, 30, RealBallField(30))
+        sage: root = Refine(problem, inequalities(box), (1.3,))
+        sage: values = integrate_pieces([root])
+        sage: len(values), sum(values).overlaps(log(RBF(2)) * log(RBF(3)))
+        (15, True)
+    """
+    workers = NUM_PROCESSORS if processes is None else processes
+    queue, pending, values, bigs = [], {}, [], {}
+    sequence, keys = itertools.count(), itertools.count()
+
+    def push(task):
+        # the chunks first, then the other tasks in their order
+        heapq.heappush(queue, (isinstance(task, Refine), next(sequence), task))
+
+    def pop():
+        # the next task from the queue (third element of the triple)
+        return heapq.heappop(queue)[2]
+
+    def start(key, big):
+        # the chunks of the current attempt of a big piece
+        if isinstance(big.piece, Trivial):
+            counts["trivial"] += 1
+            values.append(evaluate_piece(big.piece, big.task.problem.field))
+            del bigs[key]
+            return
+        tasks = chunks(big.task.problem, big.piece, big.config, key)
+        big.left, big.values, big.singular = len(tasks), [], None
+        for chunk in tasks:
+            push(chunk)
+
+    def finish(key, big):
+        # all the chunks of the current attempt are done
+        problem = big.task.problem
+        if big.singular is None:
+            values.extend(big.values)
+            values.append(problem.field.zero().add_error(big.piece.error))
+            del bigs[key]
+            return
+        if big.attempt == ATTEMPTS:
+            raise ArithmeticError(f"singular nodes under {ATTEMPTS} configurations of the "
+                                  f"rule; the last attempt: {big.singular}")
+        if big.rng is None:
+            big.polytope = big.task.polytope()
+            big.rng = piece_rng(big.polytope)
+        big.piece, big.config = reconfigure(big.piece, big.config, big.attempt, big.polytope,
+                                            problem.border, problem.integrand, big.rng)
+        big.attempt += 1
+        start(key, big)
+
+    for task in roots:
+        push(task)
+    pool = None
+    try:
+        while queue or pending:
+            while queue and len(pending) < 2 * workers:
+                if pool is None and workers > 1 and len(queue) + len(pending) > 1:
+                    pool = ProcessPoolExecutor(workers, mp_context=get_context("fork"))
+                task = pop()
+                if pool is None:
+                    future = Future()
+                    future.set_result(run_task(task))
+                else:
+                    future = pool.submit(run_task, task)
+                pending[future] = task
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                task = pending.pop(future)
+                result, changes = future.result()
+                for name, change in changes.items():
+                    counts[name] += change
+                if isinstance(task, Chunk):
+                    big = bigs[task.key]
+                    big.left -= 1
+                    if isinstance(result, Singular):
+                        big.singular = result.message
+                    else:
+                        big.values.append(result)
+                    if not big.left:
+                        finish(task.key, big)
+                elif isinstance(result, list):
+                    for child in result:
+                        push(child)
+                elif isinstance(result, Big):
+                    counts["pieces"] += 1
+                    key = next(keys)
+                    bigs[key] = BigPiece(task, result.piece, result.piece.config)
+                    start(key, bigs[key])
+                else:
+                    values.append(result)
+    finally:
+        if pool is not None:
+            pool.shutdown(cancel_futures=True)
+    return values

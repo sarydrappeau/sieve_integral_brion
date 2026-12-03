@@ -123,7 +123,7 @@ def test_weights_inputs():
     weights_rejects(harman, ([x + y == 1, 1/4 < x, x < y], (x,)), {}, ValueError,
                     "two elements")
     weights_rejects(harman, (box, (1, 0), 1 + x), {}, ValueError, "symbolic integrand")
-    weights_rejects(harman, (box, (1, 0)), {"facteur": 1.3}, NotImplementedError, "facteur")
+    weights_rejects(harman, (box, (1, 0)), {"facteur": 1}, ValueError, "greater than 1")
     weights_rejects(factors, (box, [([1], (-4, 1, 0))]), {}, ValueError, "leaves [-1, 1]")
     weights_rejects(factors, (box, [([1], (0, 1))]), {}, ValueError, "3 coefficients")
 
@@ -205,7 +205,7 @@ def test_weights_bound_audit():
 
 
 def test_weights_essential_forms():
-    # computed once for the parts of a harman integral
+    # computed once for the parts of a harman integral, cut into pieces
     calls = []
     essential_forms = weights_integrand.essential_forms
 
@@ -214,14 +214,18 @@ def test_weights_essential_forms():
         return essential_forms(*arguments)
     t1, t2 = PolynomialRing(QQ, "x", 2).gens()
     box = Polyhedron(vertices=[(1, 2), (2, 2), (1, 5), (2, 5)])
-    nodes = weights_evaluate.counts["nodes"]
+    pieces = weights_evaluate.counts["pieces"]
     weights_integrand.essential_forms = counting
     try:
-        weights_api.sieve_integral_harman(box, (1, 0), 1 + t1 + t2^2, precision=20)
+        value = weights_api.sieve_integral_harman(box, (1, 0), 1 + t1 + t2^2, precision=20,
+                                                  facteur=1.3, processes=1)
     finally:
         weights_integrand.essential_forms = essential_forms
     assert len(calls) == 1, len(calls)
-    assert weights_evaluate.counts["nodes"] > nodes
+    assert weights_evaluate.counts["pieces"] - pieces > 4
+    whole = weights_api.sieve_integral_harman(box, (1, 0), 1 + t1 + t2^2, precision=20,
+                                              facteur=None, processes=1)
+    check_overlap(value, whole, "harman, cut and whole")
 
 
 def test_weights_integrate_many():

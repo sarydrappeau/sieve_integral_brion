@@ -1,7 +1,7 @@
 r"""
-Check sieve_integral without cutting, on polytopes whose integral has a closed
-form, and check the input handling (before integration); check that the error
-bound of a piece holds against a rule of higher degree on random pieces, that
+Check sieve_integral on polytopes whose integral has a closed form, and check
+the input handling (before integration); check that the error bound of a
+piece holds against a rule of higher degree on random pieces, that
 negligible pieces are replaced by their trivial bound, that the nodes left
 out by BrionSum are computed again at a higher precision, and that a
 polytope too wide for a rule of degree up to MAX_DEGREE raises DegreeTooHigh.
@@ -64,9 +64,9 @@ def test_plain_inputs():
     u, v = var("u, v")
     check_overlap(sieve_integral([u + v == 1, 1/4 < u, u < v], precision=30),
                   R(3).log(), "u + v = 1, 1/4 < u < v")
-    check_overlap(sieve_integral(PLAIN_BOX, processes=1, engine="sage"),
-                  R(2).log() * R(3).log(), "ignored options")
-    plain_rejects((PLAIN_BOX,), {"facteur": 1.3}, NotImplementedError, "facteur")
+    check_overlap(sieve_integral(PLAIN_BOX, processes=1), R(2).log() * R(3).log(),
+                  "one process")
+    plain_rejects((PLAIN_BOX,), {"facteur": 1}, ValueError, "greater than 1")
     plain_rejects(([u + v == 1, 0 < u, u < v],), {}, ValueError, "positive orthant")
     plain_rejects((Polyhedron(eqns=[(-1, 1, 2)], ieqs=[(-1/4, 1, 0), (-1/8, 0, 1)]),),
                   {}, ValueError, "sum_i x_i = 1")

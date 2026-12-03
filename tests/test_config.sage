@@ -3,7 +3,8 @@ Check the configurations of the rule: the pairs of coordinates along which
 a piece has edges, the order and numbers of nodes which keep the nodes off
 the hyperplanes `\langle x, g\rangle = 0`, the detection of singular nodes
 and the reconfigurations of the rule. Check that the integration succeeds
-on the generated polytopes ``tests/fixtures/synth_failures.json`` and
+on the generated polytopes of `\sum_j t_j = 1` in
+``tests/fixtures/synth_failures.json``, cut automatically on the pool, and
 produces values which overlap their references (when these exist).
 """
 import dataclasses
@@ -12,8 +13,9 @@ import json
 import os
 import random
 
-from sieve_integral_brion import (evaluate as config_evaluate, geometry as config_geometry,
-                                  pieces as config_pieces, rules as config_rules)
+from sieve_integral_brion import (api as config_api, evaluate as config_evaluate,
+                                  geometry as config_geometry, pieces as config_pieces,
+                                  rules as config_rules)
 
 CONFIG_FIELD = RealBallField(200)
 
@@ -27,7 +29,7 @@ CONFIG_SIMPLEX = Polyhedron(eqns=[(-1, 1, 1, 1)],
                             ieqs=[(-1/5, 1, 0, 0), (-1/5, 0, 1, 0), (-1/5, 0, 0, 1)])
 CONFIG_SEGMENT = Polyhedron(vertices=[(1/4, 3/4), (3/4, 1/4)])
 
-# the grid which cuts the polytopes of the fixtures
+# the grid which cuts the polytope of test_config_synth_exit_6_pieces
 SYNTH_FACTEUR = 5/2
 
 
@@ -153,30 +155,26 @@ def test_config_reconfiguration():
 def synth_fixtures():
     r"""
     The entries of ``tests/fixtures/synth_failures.json``, each with its
-    polytope on `\sum_j t_j = 1`.
+    polytope, full-dimensional or on `\sum_j t_j = 1`.
     """
     with open(os.path.join(REPOSITORY, "tests", "fixtures", "synth_failures.json")) as f:
         entries = json.load(f)
     for entry in entries:
         d = len(entry["ieqs"][0]) - 1
-        entry["polytope"] = Polyhedron(ieqs=entry["ieqs"], eqns=[[-1] + [1] * d],
+        entry["polytope"] = Polyhedron(ieqs=entry["ieqs"],
+                                       eqns=[[-1] + [1] * d] if entry["border"] else None,
                                        base_ring=QQ)
     return entries
 
 
 def test_config_synth_failures():
-    field = RealBallField(64)
     counts = config_evaluate.counts
     checked = 0
     for entry in synth_fixtures():
         if entry["library"] is None:
             continue
         singular = counts["singular"]
-        value = field.zero()
-        for part in config_geometry.grid_pieces(entry["polytope"], SYNTH_FACTEUR):
-            piece = config_pieces.prepare_piece(part, True, entry["precision"])
-            value += config_evaluate.integrate_piece(piece, field, part, True,
-                                                     config_pieces.PLAIN)
+        value = config_api.sieve_integral(entry["polytope"], precision=entry["precision"])
         assert counts["singular"] == singular, (entry["id"], counts["singular"] - singular)
         check_overlap(value, reference_ball(entry["library"]), f"{entry['id']}, library")
         checked += 1
@@ -184,9 +182,20 @@ def test_config_synth_failures():
 
 
 def test_config_synth_exit_6():
+    # the whole value, which overlaps its value at ten more bits
+    entry = next(e for e in synth_fixtures() if e["seed"] == 5045)
+    precision = entry["precision"]
+    singular = config_evaluate.counts["singular"]
+    value = config_api.sieve_integral(entry["polytope"], precision=precision)
+    finer = config_api.sieve_integral(entry["polytope"], precision=precision + 10)
+    assert config_evaluate.counts["singular"] == singular
+    check_overlap(value, finer, f"{entry['id']}, ten more bits")
+
+
+def test_config_synth_exit_6_pieces():
     # cut by the grid and prepared; the prototype configuration of the
     # pieces with a bad pair last and an odd number of nodes is singular
-    entry = next(e for e in synth_fixtures() if e["library"] is None)
+    entry = next(e for e in synth_fixtures() if e["seed"] == 5045)
     singular = config_evaluate.counts["singular"]
     stuck = []
     for part in config_geometry.grid_pieces(entry["polytope"], SYNTH_FACTEUR):
@@ -212,4 +221,5 @@ TESTS = {
     "config/reconfiguration": (test_config_reconfiguration, ("quick",)),
     "config/synth-failures": (test_config_synth_failures, ("long",)),
     "config/synth-exit-6": (test_config_synth_exit_6, ("long",)),
+    "config/synth-exit-6-pieces": (test_config_synth_exit_6_pieces, ("long",)),
 }
