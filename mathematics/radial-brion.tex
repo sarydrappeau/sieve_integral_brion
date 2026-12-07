@@ -301,19 +301,22 @@ where
 \item $\psi(t) = \psi_0 + \scal{\psi_1}{t}$ is an affine form,
   $s \in \{1, \ldots, d\}$, and $Q(y) = \sum_{n=0}^{D} q_n y^n$.
 \end{itemize}
-The plain sieve integral is $W = 1$; Section~\ref{sec:plain} treated it when
-$\sigma = 0$. Harman's integrals carry a factor $B(t_i/t_s)$, where $B(u) =
-u\,\omega(u)$ is Buchstab's function, and a polynomial in $t$, which is a
-factor $\Phi(L(t))$. On a piece of $P$ where $t_i/t_s$ lies in an interval
-$[u_0, u_1]$ of the approximants of $B$, a truncated Chebyshev expansion of
-$B$ in the variable $(2u - u_0 - u_1)/(u_1 - u_0)$ makes $B(t_i/t_s)$ the
-factor $Q(\psi(t)/t_s)$, with $\psi(t) = (2 t_i - (u_0 + u_1) t_s)/(u_1 -
-u_0)$. The integrals $\bar h_2$ carry products of Dickman's function $\rho$
-and of $B$ at affine arguments, which truncated Chebyshev expansions turn
-into a product $\Phi(L(t)) = \prod_f \Phi_f(L_f(t))$. The truncation errors
-of these expansions, and the radii of their coefficients, are accounted for
-separately (Section~\ref{sec:budget}); the rest of the text treats $\Phi$
-and $Q$ as exact polynomials.
+The plain sieve integral is $W = 1$; Section~\ref{sec:plain} treated
+it when $\sigma = 0$, and Section~\ref{sec:section} reduces the case
+$\sigma = 1$ to it, as well as the other weights homogeneous of degree
+$0$. Harman's integrals carry a factor $B(t_i/t_s)$, where $B(u) =
+u\,\omega(u)$ is Buchstab's function, and a polynomial in $t$, which
+is a factor $\Phi(L(t))$.  On a piece of $P$ where $t_i/t_s$ lies in
+an interval $[u_0, u_1]$ of the approximants of $B$, a truncated
+Chebyshev expansion of $B$ in the variable $(2u - u_0 - u_1)/(u_1 -
+u_0)$ makes $B(t_i/t_s)$ the factor $Q(\psi(t)/t_s)$, with $\psi(t) =
+(2 t_i - (u_0 + u_1) t_s)/(u_1 - u_0)$. The integrals $\bar h_2$ carry
+products of Dickman's function $\rho$ and of $B$ at affine arguments,
+which truncated Chebyshev expansions turn into a product $\Phi(L(t)) =
+\prod_f \Phi_f(L_f(t))$. The truncation errors of these expansions,
+and the radii of their coefficients, are accounted for separately
+(Section~\ref{sec:budget}); the rest of the text treats $\Phi$ and $Q$
+as exact polynomials.
 
 \subsection{Rescaling}
 
@@ -556,6 +559,77 @@ With $\Psi = \sup_P |\psi|$,
 Multiplied by $\kappa$, this bounds the error on $I(P)$. For $W = 1$ and
 $\sigma = 0$, it is Theorem~\ref{thm:bound0}.
 
+\subsection{The section \texorpdfstring{$t_s = 1$}{t\_s = 1}}
+\label{sec:section}
+
+Let $d \geq 3$ and let $P$ lie on the hyperplane $\sum_j t_j = 1$ ($\sigma =
+1$). When the weight $W$ is homogeneous of degree $0$ on the cone $\R_{>0}
+P$, the integral $I(P)$ is also an integral over a full-dimensional polytope
+of $\R^{d-1}$ ($\sigma = 0$), whose simplex $\Delta$ has dimension $d - 2$
+instead of $d - 1$. Write $\Sigma(u) = u_1 + \cdots + u_d$, let $s \in \{1,
+\ldots, d\}$, and let
+\[
+  P_s = \{ u \in \R_{>0}^d : u_s = 1, \ u/\Sigma(u) \in P \}
+\]
+be the section $u_s = 1$ of $\R_{>0} P$, measured by $\dd u' = \prod_{j
+\neq s} \dd u_j$. In the coordinates $u' = (u_j)_{j \neq s}$, it is a
+full-dimensional polytope of $\R_{>0}^{d-1}$ with rational vertices, the
+points $v/v_s$ for the vertices $v$ of $P$.
+
+\begin{proposition}\label{prop:section}
+Let $g$ be a function on $\R_{>0} P$, homogeneous of degree $-d$, and
+integrable on $P$. Then
+\[
+  \int_P g(t) \, \dd t_1 \cdots \dd t_{d-1} = \int_{P_s} g(u) \, \dd u'.
+\]
+\end{proposition}
+
+\begin{proof}
+On the hyperplane, the coordinates $t' = (t_j)_{j \neq s}$ measure $P$ as
+$t_1, \ldots, t_{d-1}$ do: if $s < d$, $t_d = 1 - \sum_{j < d} t_j$, and
+the change of coordinates has determinant $\pm 1$. The map $u \mapsto
+u/\Sigma(u)$ is a bijection from $P_s$ onto $P$, with inverse $t \mapsto
+t/t_s$. In the coordinates $u'$ and $t'$, it is $t' = u'/(1 + \Sigma')$,
+$\Sigma' = \sum_{j \neq s} u_j$, whose Jacobian determinant is
+\[
+  \det\Bigl( \frac{I}{1 + \Sigma'} - \frac{u' \one^{\mathsf T}}{(1 +
+  \Sigma')^2} \Bigr)
+  = \frac{1}{(1 + \Sigma')^{d-1}} \Bigl( 1 - \frac{\Sigma'}{1 + \Sigma'}
+  \Bigr) = \frac{1}{\Sigma(u)^d}.
+\]
+Since $g(u/\Sigma(u)) = \Sigma(u)^d g(u)$, the change of variables gives
+the identity.
+\end{proof}
+
+If $W$ is homogeneous of degree $0$, Proposition~\ref{prop:section} applies
+to $g(t) = W(t)/(t_1 \cdots t_d)$, which is $W(u)/\prod_{j \neq s} u_j$ on
+$P_s$:
+\[
+  I(P) = \int_{P_s} W(u) \, \frac{\dd u'}{\prod_{j \neq s} u_j},
+\]
+an integral of the form~\eqref{eq:integral} in dimension $d - 1$, with
+$\sigma = 0$. An inequality $b + \scal{a}{t} \geq 0$ of $P$, written $b
+\Sigma(t) + \scal{a}{t} \geq 0$, holds on the cone, and reads $b + a_s +
+\sum_{j \neq s} (b + a_j) u_j \geq 0$ on $P_s$.
+
+The weight~\eqref{eq:integral} is homogeneous of degree $0$ when $\Phi(L)$
+is constant on the hyperplane: with $\psi^h(t) = \psi_0 \Sigma(t) +
+\scal{\psi_1}{t}$, equal to $\psi$ on the hyperplane, $W(t) = \Phi(L) \,
+Q(\psi^h(t)/t_s)$ on the cone. On $P_s$, $\psi^h(u) = \psi_0 + \psi_{1,s} +
+\sum_{j \neq s} (\psi_0 + \psi_{1,j}) u_j$, and $Q(\psi^h(u))$ is a factor
+$\Phi(L(u))$ of an affine form, with no factor $Q$. On the section
+$u_{s'} = 1$, $s' \neq s$, the factor $Q(\psi^h(u)/u_s)$ keeps its form. A
+polynomial $\Phi(L)$ of positive degree on the hyperplane is not
+homogeneous of degree $0$: on the cone, it is a polynomial in
+$t/\Sigma(t)$, whose denominators are powers of $\Sigma(t)$, which is not a
+coordinate; such integrals stay on the hyperplane.
+
+The coordinate $u_j = t_j/t_s$ of $P_s$ ranges over an interval contained
+in $[t_j^-/t_s^+, t_j^+/t_s^-]$, which may be wider, relative to its
+centre, than the ranges of $t_j$ and $t_s$: on a polytope all of whose
+coordinates have narrow ranges, the section may cost more than the
+hyperplane.
+
 \section{Implementation}
 \label{sec:implementation}
 
@@ -572,6 +646,8 @@ outside the hyperplanes $\scal{\lambda}{g} = 0$, whose terms of negative
 degree in $z$ cancel. This is Brion's formula for the
 volume~\cite[\S3.2, Corollaire~2]{Brion}. Lawrence~\cite{Lawrence} gave a
 formula of this kind for simple polytopes, derived from Gram's relation.
+The package uses Brion's formula in ball arithmetic, after translating $P$ to
+$P - \one$ to reduce cancellation among terms.
 
 \subsection{The coefficients \texorpdfstring{$Y^C$}{Y\^{}C}}
 \label{sec:coefficients}

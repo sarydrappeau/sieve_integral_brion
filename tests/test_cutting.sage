@@ -56,6 +56,10 @@ def counted(function, *arguments, **options):
 def test_cutting_grids():
     precision = 30
     for name, polytope, expected in cutting_cases():
+        # a polytope of t_1 + t_2 + t_3 = 1 is cut on its section
+        cut = polytope
+        if polytope.dimension() < polytope.ambient_dimension():
+            cut = cutting_api.section(polytope, cutting_pieces.PLAIN)[0]
         for facteur in (None, 2.5, 1.3):
             value, change = counted(cutting_api.sieve_integral, polytope, precision=precision,
                                     facteur=facteur, processes=1)
@@ -63,7 +67,7 @@ def test_cutting_grids():
             check_overlap(value, expected, f"{name}, facteur {facteur}")
             assert value.rad() < (pieces + 1) * 2^-precision, (name, facteur, value, pieces)
             if facteur is not None:
-                assert pieces == len(cutting_geometry.grid_pieces(polytope, facteur)), (
+                assert pieces == len(cutting_geometry.grid_pieces(cut, facteur)), (
                     name, facteur, pieces)
     # the automatic grids, at 20 bits: [1, 1000]^2 is cut when a second of
     # preparation costs one unit of work, and [1, 10^5]^2 needs a rule of

@@ -16,6 +16,7 @@ __pycache__/
 
 # LaTeX outputs of the mathematical document (its PDF is tracked)
 mathematics/*.aux
+mathematics/*.synctex.gz
 mathematics/*.log
 mathematics/*.out
 

@@ -20,6 +20,7 @@ Claude Opus 5.5 wrote this module.
 """
 import dataclasses
 
+from sage.rings.polynomial.polynomial_ring_constructor import PolynomialRing
 from sage.rings.rational_field import QQ
 from sage.rings.real_arb import RealBallField
 from sage.rings.real_mpfr import RR
@@ -62,21 +63,152 @@ def grids(facteur):
     return (facteur,)
 
 
+def section(polytope, integrand, s=None):
+    r"""
+    Given ``polytope``, a polytope `P` sitting inside `\sum_j t_j = 1`,
+    and ``integrand``, return the polytope `P_s` and the integrand
+    obtained after the change of variables which moves `P` to
+    `P_s = \RR_{>0} P \cap \{t_s = 1\}`, as described in Section 3.8
+    of ``mathematics/radial-brion.pdf``. The outcome is that the polytope's
+    ambient dimension is reduced by 1 (and thus the dimension of
+    the cubature rule used), and the fraction `1 / t_s` becomes
+    plainly `1` in the new coordinates. Return ``None`` if the weight
+    `W` of ``integrand`` is not homogeneous of degree `0`.
+
+    In the coordinates `u = (t_j)_{j \neq s}`, `P_s` is a full-dimensional
+    polytope of `\RR^{d-1}`. As `W(t)/(t_1 \cdots t_d)` is homogeneous of
+    degree `-d`,
+
+    .. MATH::
+
+        \int_P W(t) \frac{dt_1 \cdots dt_{d-1}}{t_1 \cdots t_d} =
+        \int_{P_s} W(u) \frac{du}{\prod_{j \neq s} u_j} \qquad (u_s = 1)
+
+    (Section 3.8 of ``mathematics/radial-brion.pdf``), and the package
+    may then compute the right-hand side using a cubature rule of
+    dimension `d - 2` instead of `d - 1`, leading to better
+    performance. An inequality `b + \sum_j a_j t_j \geq 0` of `P`
+    becomes `b + a_s + \sum_{j \neq s} (b + a_j) u_j \geq 0`, and the
+    form `\psi` of the factor `Q(\psi(t)/t_r)` transforms in a similar
+    way. We ensure that `W` is homogeneous of degree `0` by ensuring `F`
+    is constant on `\sum_j t_j = 1` and that there are no factors
+    `P_f(L_f(t))`.
+
+    INPUT:
+
+    - ``polytope`` -- a polytope of `\sum_j t_j = 1`, of dimension `d - 1
+      \geq 2`.
+
+    - ``integrand`` -- an
+      :class:`~sieve_integral_brion.integrand.Integrand`.
+
+    - ``s`` (default: ``None``) -- `s - 1`, the position of `t_s`; by
+      default, that of the divisor `t_r` of the factor `Q` if there is one
+      (`Q` then becomes a factor `P_f(L_f(u))`), and otherwise that of
+      the coordinate of largest least value on `P`.
+
+    OUTPUT: a pair: `P_s` and its
+    :class:`~sieve_integral_brion.integrand.Integrand`; or ``None``.
+
+    EXAMPLES:
+
+    The triangle `P = \{1/10 \leq t_1 \leq t_2 \leq t_3\}` of `t_1 + t_2 +
+    t_3 = 1`, on which `t_3` has the largest least value, `1/3`. Its
+    section `t_3 = 1` is the triangle `\{9 u_1 \geq 1 + u_2, u_1 \leq u_2
+    \leq 1\}`::
+
+        sage: from sieve_integral_brion.api import section, sieve_integral
+        sage: from sieve_integral_brion.pieces import PLAIN
+        sage: P = Polyhedron(eqns=[(-1, 1, 1, 1)],
+        ....:                ieqs=[(-1/10, 1, 0, 0), (0, -1, 1, 0), (0, 0, -1, 1)])
+        sage: P.bounding_box()
+        ((1/10, 1/10, 1/3), (1/3, 9/20, 4/5))
+        sage: S, integrand = section(P, PLAIN)
+        sage: S.vertices_list(), integrand == PLAIN
+        ([[1, 1], [1/8, 1/8], [2/9, 1]], True)
+        sage: C = ComplexBallField(100)
+        sage: expected = C.integral(lambda t, a: ((1 - 2 * t) / t).log(analytic=a)
+        ....:                       / (t * (1 - t)), 1/10, 1/3).real()
+        sage: sieve_integral(S, precision=30).overlaps(expected)
+        True
+
+    The factor `Q(2 t_2/t_1 - 3)`, `Q = T_0 + T_1/2`, becomes `Q(2 u_2 -
+    3)` on the section `t_1 = 1`, and `Q(2 u_2/u_1 - 3)` on the section
+    `t_3 = 1`::
+
+        sage: from sieve_integral_brion.integrand import ChebyshevRatioFactor, Integrand
+        sage: Q = Integrand(ratio=ChebyshevRatioFactor((1, 1/2), (0, -3, 2, 0), 0))
+        sage: section(P, Q)[1]
+        Integrand(polynomial=None,
+                  factors=(ChebyshevAffineFactor(coefficients=(1, 1/2), form=(-3, 2, 0)),),
+                  ratio=None, nonnegative=False)
+        sage: section(P, Q, s=2)[1]
+        Integrand(polynomial=None, factors=(),
+                  ratio=ChebyshevRatioFactor(coefficients=(1, 1/2), form=(0, -3, 2), divisor=0),
+                  nonnegative=False)
+
+    A polynomial `F` of positive degree on `\sum_j t_j = 1` is not
+    homogeneous of degree `0`; `t_1 + t_2 + t_3` is the constant `1`::
+
+        sage: t1, t2, t3 = QQ["t1, t2, t3"].gens()
+        sage: section(P, Integrand(t1)) is None
+        True
+        sage: section(P, Integrand(t1 + t2 + t3))[1].polynomial
+        1
+    """
+    d = polytope.ambient_dimension()
+    integrand = with_essential_forms(integrand, True)
+    if integrand.factors or (integrand.polynomial is not None and integrand.essential[1]):
+        return None
+    ratio = integrand.ratio
+    if s is None and ratio is not None:
+        s = ratio.divisor
+    elif s is None:
+        mini, _ = polytope.bounding_box()
+        s = max(range(d), key=lambda j: mini[j])
+
+    def sliced(row):
+        # b + <a, t>, homogeneous as b sum_j t_j + <a, t>, at t_s = 1
+        b, *a = [QQ(c) for c in row]
+        return (b + a[s],) + tuple(b + a[j] for j in range(d) if j != s)
+
+    polynomial = integrand.polynomial
+    if polynomial is not None:
+        polynomial = PolynomialRing(QQ, "u", d - 1)(integrand.essential[2])
+    factors = ()
+    if ratio is not None and ratio.divisor == s:
+        factors = (ChebyshevAffineFactor(ratio.coefficients, sliced(ratio.form)),)
+        ratio = None
+    elif ratio is not None:
+        ratio = ChebyshevRatioFactor(ratio.coefficients, sliced(ratio.form),
+                                     ratio.divisor - (ratio.divisor > s))
+    ieqs = [sliced(row) for row in polytope.inequalities_list()]
+    return (polytope_from_inequalities(ieqs, []),
+            Integrand(polynomial, factors, ratio, integrand.nonnegative))
+
+
 def integrate_many(tasks, processes=None, field=None, verbose=0):
     r"""
     Return a ball containing the sum of the integrals of the tasks ``tasks``.
 
     INPUT:
 
-    - ``tasks`` -- tuples ``(ieqs, eqns, integrand, options)``: a polytope
-      by its inequalities and equations (either none, or that of `\sum_j t_j =
-      1`), in the open positive orthant, an
-      :class:`~sieve_integral_brion.integrand.Integrand`, and a dictionary
-      with the keys ``"precision"``, the integer `p` (the error on each piece
-      is at most `2^{-p}`), and optionally ``"facteur"`` (default:
-      ``"auto"``), as in :func:`sieve_integral`. The polytopes of dimension
-      at most `1` are integrated in closed form (with no cutting), and those
-      of lower dimension than their space are left out.
+    - ``tasks`` -- tuples ``(ieqs, eqns, integrand, options)``: a
+      polytope by its inequalities and equations (either none, or that
+      of `\sum_j t_j = 1`), in the open positive orthant, an
+      :class:`~sieve_integral_brion.integrand.Integrand`, and a
+      dictionary with the keys ``"precision"``, the integer `p` (the
+      error on each piece is at most `2^{-p}`), and optionally
+      ``"facteur"`` (default: ``"auto"``), as in
+      :func:`sieve_integral`. The polytopes of dimension at most `1`
+      are integrated in closed form (with no cutting), and those of
+      lower dimension than their space are left out. A polytope of
+      `\sum_j t_j = 1` of dimension at least `2` whose weight is
+      homogeneous of degree `0` is replaced by its :func:`section`;
+      this is in general much faster, except possibly on a polytope
+      all of whose coordinates have narrow ranges (the range of the
+      new variables widen a bit, see the comment at the end of Section
+      3.8 of ``mathematics/radial-brion.pdf``).
 
     - ``processes`` (default: ``None``) -- as in :func:`sieve_integral`.
 
@@ -125,6 +257,12 @@ def integrate_many(tasks, processes=None, field=None, verbose=0):
         if k <= 1:
             values.append(closed_form_integral(polytope, border, integrand, precision, field))
             continue
+        integrand = with_essential_forms(integrand, border)
+        sectioned = section(polytope, integrand) if border else None
+        if sectioned is not None:
+            # a polytope whose coordinates all have narrow ranges may take
+            # longer on the section
+            (polytope, integrand), border = sectioned, False
         ratios = grids(options.get("facteur", "auto"))
         problem = Problem(with_essential_forms(integrand, border), border, precision, field)
         roots.append(Refine(problem, inequalities(polytope), ratios))
@@ -172,7 +310,10 @@ def sieve_integral(polytope_data, precision=20, facteur="auto", processes=None,
     Return a RealBall containing `\int_P dt_1 \cdots dt_k/(t_1 \cdots t_d)`.
 
     The polytope `P \subset \RR_{>0}^d` is either full-dimensional (`k =
-    d`), or on the hyperplane `\sum_j t_j = 1` (`k = d - 1`).
+    d`), or on the hyperplane `\sum_j t_j = 1` (`k = d - 1`). On the
+    hyperplane, if `k \geq 2`, the integral is computed on the section
+    `t_s = 1` of the cone over `P` (:func:`section`), for `s` such that the
+    coordinate `t_s` has the largest least value on `P`.
 
     INPUT:
 
@@ -271,7 +412,9 @@ def sieve_integral_harman(polytope_data, buchstab_variables, integrand_polynomia
     the intervals `[n, n + 1]` of `t_r/t_s` on which `B` is a Chebyshev
     series (computed ``BUCHSTAB_EXTRA_BITS`` bits above the precision), and
     the parts are integrated together by :func:`integrate_many`. If `k \leq
-    1`, the integral is in closed form.
+    1`, the integral is in closed form. If `P` lies on the hyperplane, `k
+    \geq 2` and `F` is constant there, the parts are integrated on their
+    sections `t_s = 1` (:func:`section`), where `B(t_r/t_s)` is `B(t_r)`.
 
     INPUT:
 
