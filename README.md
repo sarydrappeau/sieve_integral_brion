@@ -36,6 +36,50 @@ sage -python setup.py build_ext --inplace
 Without this step, importing the package builds its compiled modules the first time
 (set `SIEVE_BRION_AUTOBUILD=0` to prevent it).
 
+## Usage
+
+Make sure that the repository's root is on the Python path (that's the case when Sage is started there).
+Then:
+
+```
+sage: from sieve_integral_brion import sieve_integral, sieve_integral_harman
+sage: t1, t2, t3 = var("t1, t2, t3")
+sage: sieve_integral([t1 + t2 + t3 == 1, 1/7 < t1, t1 < t2, t2 < t3])
+[0.95691 +/- 4.40e-6]
+sage: x, y = var("x, y")
+sage: sieve_integral_harman([x + y == 1, 1/4 < x, x < y], (y, x), 1 + x)
+[1.69212 +/- 1.45e-6]
+```
+
+The polytope is a `Polyhedron`, or an iterable of symbolic linear equalities
+and inequalities. It is either full-dimensional, or on the hyperplane
+$\sum_j t_j = 1$, in which case the measure is $dt_1 \dotsb dt_{d-1}$.
+
+- `sieve_integral(polytope_data, precision=20, facteur="auto", processes=None, verbose=0)`
+  integrates $W = 1$.
+- `sieve_integral_harman(polytope_data, buchstab_variables, integrand_polynomial_data=None, ...)`
+  integrates $W(t) = B(t_r/t_s) F(t)$, where $B(u) = u\omega(u)$, $\omega$ being
+  Buchstab's function, $(t_r, t_s)$ is `buchstab_variables`, and $F$ is a polynomial.
+- `sieve_integral_factors(polytope_data, factors, polynomial=None, ...)` integrates
+  $W(t) = F(t) \prod_f P_f(L_f(t))$, where the $P_f$ are Chebyshev series and
+  the $L_f$ affine forms with values in $[-1, 1]$ on $P$.
+
+The error bound is at most $2^{-p}$ on each piece, $p$ being `precision`,
+plus the radii of the coefficients of $B$ or of the $P_f$. When setting
+`facteur="auto"`, the polytope is cut by a grid of ratio 4, 2.5, 1.6, 1.3
+or 1.15, chosen by its estimated cost; a number $f > 1$ is the ratio of the
+grid, as in the library, and `None` leaves the polytope whole. `processes` is the number of worker
+processes (by default, the number of cores minus one).
+
+The parameters are those of the library's functions, except for `engine` and
+`expansion`, which have no equivalent here.
+
+`examples/` holds the 80 examples of the library (Chen, Ford–Maynard,
+Maynard, Merikoski, Stadlmann), copied with these functions in place of its
+own. From the repository root, `PYTHONPATH=$PWD sage examples/chen.sage`
+computes those of one file, and `load("examples/chen.sage")` in a Sage session
+started there defines them, as `test_chen_C1(precision=...)` and so on.
+
 ## Tests
 
 From the repository root:
@@ -43,9 +87,9 @@ From the repository root:
 ```
 sage tests/run_tests.sage            # the quick tests
 sage tests/run_tests.sage --long     # all of them
+sage tests/run_tests.sage --long 'examples/*'    # the library's examples
 PYTHONPATH=$PWD sage -t --long sieve_integral_brion/*.py sieve_integral_brion/*.pyx
 ```
 
-The tests read the examples, reference values and DDE module of the
-`sieve_integral` library from the directory named by `SIEVE_INTEGRAL_ROOT`
-(by default `../sieve_integral`).
+The examples' tests compare with the library's values, kept in
+`tests/fixtures/example_references.json`.

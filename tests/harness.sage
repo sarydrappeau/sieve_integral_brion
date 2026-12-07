@@ -1,13 +1,6 @@
 r"""
 Shared helpers of the test suite, loaded by ``tests/run_tests.sage`` from the
 repository root.
-
-The material of the ``sieve_integral`` library used by the tests (its examples,
-reference values and h computation) is looked for in the directory named by
-``SIEVE_INTEGRAL_ROOT``, by default ``../sieve_integral``. Unless
-``SIEVE_INTEGRAL_CODE`` is set, the DDE module is taken from the ``code/``
-directory of that root when it is there, and otherwise found as the package
-finds it (:mod:`sieve_integral_brion.dde`).
 """
 import json
 import os
@@ -21,38 +14,6 @@ if not os.path.isdir(os.path.join(REPOSITORY, "sieve_integral_brion")):
                        f"{REPOSITORY} has no sieve_integral_brion/")
 if REPOSITORY not in sys.path:
     sys.path.insert(0, REPOSITORY)
-
-LIBRARY_ROOT = os.path.abspath(os.environ.get(
-    "SIEVE_INTEGRAL_ROOT", os.path.join(REPOSITORY, os.pardir, "sieve_integral")))
-if ("SIEVE_INTEGRAL_CODE" not in os.environ and os.path.isfile(
-        os.path.join(LIBRARY_ROOT, "code", "number_theoretic_dde_solutions.py"))):
-    os.environ["SIEVE_INTEGRAL_CODE"] = os.path.join(LIBRARY_ROOT, "code")
-
-
-def library_path(*parts):
-    r"""
-    Return the path of ``parts`` under the library's root, raising
-    ``SkipTest`` if it does not exist.
-    """
-    path = os.path.join(LIBRARY_ROOT, *parts)
-    if not os.path.exists(path):
-        raise SkipTest(f"{path} not found (set SIEVE_INTEGRAL_ROOT)")
-    return path
-
-
-def library_module():
-    r"""
-    Return the library's module ``sieve_integral``, imported from its
-    ``code/`` directory, raising ``SkipTest`` if it cannot be.
-    """
-    code = library_path("code")
-    if code not in sys.path:
-        sys.path.append(code)
-    try:
-        import sieve_integral
-    except ImportError as exc:
-        raise SkipTest(f"the sieve_integral library does not import: {exc}")
-    return sieve_integral
 
 
 @contextmanager
