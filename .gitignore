@@ -1,8 +1,10 @@
-# Build artefacts of the Cython module _brion_sum
+# Build artefacts of the Cython modules _brion_sum and _cones
 build/
 *.so
 sieve_integral_brion/_brion_sum.c
 sieve_integral_brion/_brion_sum.html
+sieve_integral_brion/_cones.c
+sieve_integral_brion/_cones.html
 *.egg-info/
 sieve_integral_brion/.build.lock
 

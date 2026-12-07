@@ -38,6 +38,8 @@ of the weight, their radii being accounted for on top; and a target of
 nodes. If the trivial bound `\kappa \operatorname{vol}(P') \sup_{P'} |W| /
 \prod_j (1 - \rho_j)` is below ``NEGLIGIBLE`` `\cdot b`, we replace the
 piece by an instance of :class:`Trivial` recording the trivial bound.
+In these bounds, `\operatorname{vol}(P')` is replaced by the upper end of a
+ball which contains it (:func:`~sieve_integral_brion._cones.volume_ball`).
 
 The work load is estimated (``PreparedPiece.work``) so as to optimize the
 choice of ratios driving the splitting of the polytope's pieces before
@@ -49,33 +51,35 @@ An integral from Chen's second example (Section 2.5.1 of
 arXiv:2606.30428), on `P = \{1 < t_3 < t_2 - 1 < 3 - 10 t_1 < 2\}`, at 30
 bits. The coordinates range over `[1/10, 1/5]`, `[2, 3]` and `[1, 2]`, so
 that `\rho = (1/3, 1/5, 1/3)`, and the rate is `\tau = 3 - 2\sqrt 2`
-rounded up to `8` bits. The volume of `P'` is that of `P` divided by the
-product of the centres::
+rounded up to `8` bits. The volume of `P'`, that of `P` divided by the
+product of the centres, is bounded from above::
 
     sage: from sieve_integral_brion.pieces import prepare_piece
     sage: P = Polyhedron(ieqs=[(-1, 0, 0, 1), (-1, 0, 1, -1), (4, -10, -1, 0), (-1, 10, 0, 0)])
     sage: piece = prepare_piece(P, False, 30)
     sage: piece.centres, piece.rate
     ((3/20, 5/2, 3/2), 11/64)
-    sage: piece.volume == P.volume() / prod(piece.centres)
+    sage: 1 <= piece.volume * prod(piece.centres) / P.volume() <= 1 + 2^-30
     True
     sage: piece.degree == 2 * min(piece.config.ms) - 1, piece.error <= 59/64 * 2^-30
     (True, True)
 
-A thin box is negligible: its trivial bound is `2^{-40}`, and the plain
-integrand is non-negative::
+A thin box is negligible: its trivial bound is `2^{-40}`, up to the bound on
+the volume, and the plain integrand is non-negative::
 
     sage: thin = Polyhedron(vertices=[(1, 1), (1 + 2^-40, 1), (1, 2), (1 + 2^-40, 2)])
-    sage: prepare_piece(thin, False, 20)
-    Trivial(centre=1/2199023255552, radius=1/2199023255552)
+    sage: piece = prepare_piece(thin, False, 20)
+    sage: piece.centre == piece.radius, 1 <= 2 * piece.radius / 2^-40 <= 1 + 2^-30
+    (True, True)
 
 With the weight `t_1 - 3/2`, of either sign, the trivial bound is `2^{-40}`
 times `\sup |t_1 - 3/2| = 1/2`::
 
     sage: from sieve_integral_brion.integrand import Integrand
     sage: t1, t2 = QQ["t1, t2"].gens()
-    sage: prepare_piece(thin, False, 20, Integrand(t1 - 3/2))
-    Trivial(centre=0, radius=1/2199023255552)
+    sage: piece = prepare_piece(thin, False, 20, Integrand(t1 - 3/2))
+    sage: piece.centre, 1 <= 2 * piece.radius / 2^-40 <= 1 + 2^-30
+    (0, True)
 
 AUTHORS:
 
@@ -93,10 +97,13 @@ from sage.arith.misc import factorial
 from sage.misc.misc_c import prod
 from sage.rings.rational_field import QQ
 
+from ._loader import load_compiled
 from .chebyshev import chebyshev_inverse_powers, chebyshev_inverse_rate
-from .geometry import bad_pairs, brion_volume, generator_table, vertex_cones
+from .geometry import bad_pairs
 from .integrand import Integrand, recentred_weight, weight_structure
 from .rules import choose_config
+
+_cones = load_compiled("_cones")
 
 # the shares of the requested precision b of a piece: the Chebyshev
 # coefficients truncated off from the weight, and the target for the
@@ -147,13 +154,14 @@ class PreparedPiece:
 
     - ``prefactor`` -- `\kappa`.
 
-    - ``volume`` -- `\operatorname{vol}(P')`.
+    - ``volume`` -- an upper bound on `\operatorname{vol}(P')`, at most `1 +
+      2^{-30}` times as large.
 
     - ``rate`` -- `\tau`.
 
     - ``vertices``, ``generators``, ``cones`` -- the data of
       :class:`~sieve_integral_brion._brion_sum.BrionSum` for `P'`
-      (:func:`~sieve_integral_brion.geometry.generator_table`).
+      (:func:`~sieve_integral_brion._cones.rescaled_cones`).
 
     - ``degree`` -- the degree `N` of the rule.
 
@@ -396,8 +404,9 @@ def prepare_piece(polytope, border, precision, integrand=PLAIN, centres=None):
         centres = tuple((QQ(a) + QQ(b)) / 2 for a, b in zip(mini, maxi))
     rhos = [max(QQ(b) - c, c - QQ(a)) / c for a, b, c in zip(mini, maxi, centres)]
     prefactor = 1 / centres[-1] if border else QQ(1)
-    vertices, cones = vertex_cones(polytope, centres, border)
-    volume = brion_volume(vertices, cones, k, check=True)
+    vertices, generators, cones = _cones.rescaled_cones(
+        polytope.vertices_list(), polytope.inequalities_list(), centres, k)
+    volume = _cones.volume_ball(vertices, generators, cones, k).upper().exact_rational()
     budget = QQ(2)**-precision
     weight = recentred_weight(integrand, centres, vertices, border)
     # the trivial bound of the plain integrand, then with the weight
@@ -408,7 +417,6 @@ def prepare_piece(polytope, border, precision, integrand=PLAIN, centres=None):
             return Trivial(trivial / 2, trivial / 2)
         return Trivial(QQ(0), trivial)
     rate = chebyshev_inverse_rate(max(rhos), RATE_BITS)
-    generators, indexed = generator_table(cones)
     # each series may leave out its share of the error allowance
     allowance = SHARE_COEFFICIENTS * budget / (trivial * max(len(weight.series), 1))
     structure = weight_structure(weight, allowance, vertices, generators)
@@ -421,7 +429,7 @@ def prepare_piece(polytope, border, precision, integrand=PLAIN, centres=None):
     tolerance = SHARE_EVALUATION * budget * factorial(d - 1) / prefactor
     return PreparedPiece(
         centres=centres, shift=d - k, prefactor=prefactor, volume=volume, rate=rate,
-        vertices=tuple(vertices), generators=tuple(generators), cones=tuple(indexed),
+        vertices=tuple(vertices), generators=tuple(generators), cones=tuple(cones),
         degree=2 * m - 1, config=config,
         error=truncation_bound(d, rate, 2 * m - 1, weights) + size * structure.loss,
         tolerance_exponent=floor_log2(tolerance), precision=precision, weights=weights,

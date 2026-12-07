@@ -67,17 +67,16 @@ from concurrent.futures import FIRST_COMPLETED, Future, ProcessPoolExecutor, wai
 from dataclasses import dataclass
 from multiprocessing import get_context
 
-from sage.geometry.polyhedron.constructor import Polyhedron
 from sage.misc.misc_c import prod
 from sage.rings.rational_field import QQ
 
-from ._brion_sum_loader import load_brion_sum
-from .geometry import bad_pairs, grid_lines, grid_parts, primitive
+from ._loader import load_compiled
+from .geometry import bad_pairs, grid_lines, grid_parts, polytope_from_inequalities, primitive
 from .inputs import eqn_sum_one
 from .pieces import DegreeTooHigh, Trivial, perturbed_centres, prepare_piece
 from .rules import conical_factors, next_config
 
-BrionSum = load_brion_sum().BrionSum
+BrionSum = load_compiled("_brion_sum").BrionSum
 
 # EXTRA_BITS is added to the precision during the computation
 # of the Brion sum, on top of the requested precision. This is due to
@@ -397,8 +396,8 @@ class Refine:
         Return the polytope of the task.
         """
         d = len(self.ieqs[0]) - 1
-        return Polyhedron(ieqs=self.ieqs, eqns=[eqn_sum_one(d)] if self.problem.border else None,
-                          base_ring=QQ)
+        return polytope_from_inequalities(self.ieqs,
+                                          [eqn_sum_one(d)] if self.problem.border else [])
 
 
 @dataclass(frozen=True)

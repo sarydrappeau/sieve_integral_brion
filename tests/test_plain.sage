@@ -76,7 +76,9 @@ def test_plain_trivial_pieces():
     epsilon = 2^-40
     thin = Polyhedron(vertices=[(1, 1), (1 + epsilon, 1), (1, 2), (1 + epsilon, 2)])
     piece = plain_pieces.prepare_piece(thin, False, 20)
-    assert piece == plain_pieces.Trivial(epsilon / 2, epsilon / 2), piece
+    assert isinstance(piece, plain_pieces.Trivial) and piece.centre == piece.radius, piece
+    # the bound on the volume is at most 1 + 2^-30 times the volume
+    assert 1 <= piece.radius / (epsilon / 2) <= 1 + 2^-30, piece
     check_overlap(plain_api.sieve_integral(thin), PLAIN_FIELD(1 + epsilon).log()
                   * PLAIN_FIELD(2).log(), "thin box")
 

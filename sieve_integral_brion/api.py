@@ -20,13 +20,13 @@ Claude Opus 5.5 wrote this module.
 """
 import dataclasses
 
-from sage.geometry.polyhedron.constructor import Polyhedron
 from sage.rings.rational_field import QQ
 from sage.rings.real_arb import RealBallField
 from sage.rings.real_mpfr import RR
 
 from .dde import BuchstabB
 from .evaluate import AUTO_FACTEURS, Problem, Refine, counts, inequalities, integrate_pieces
+from .geometry import polytope_from_inequalities
 from .inputs import (as_polytope, check_positive_orthant, eqn_sum_one, is_polytope_on_sum1,
                      parse_polynomial, variable_indices)
 from .integrand import (ChebyshevAffineFactor, ChebyshevRatioFactor, Integrand,
@@ -116,7 +116,7 @@ def integrate_many(tasks, processes=None, field=None, verbose=0):
         field = RealBallField(max((options["precision"] for *_, options in tasks), default=20))
     values, roots = [], []
     for ieqs, eqns, integrand, options in tasks:
-        polytope = Polyhedron(ieqs=ieqs, eqns=eqns or None, base_ring=QQ)
+        polytope = polytope_from_inequalities(ieqs, eqns)
         border = bool(eqns)
         k = polytope.ambient_dimension() - border
         if polytope.dimension() < k:

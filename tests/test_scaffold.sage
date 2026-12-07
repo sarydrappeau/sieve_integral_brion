@@ -1,5 +1,5 @@
 r"""
-The package imports, finds the DDE module, and builds its compiled module in
+The package imports, finds the DDE module, and builds its compiled modules in
 two possible ways (through setup.py or on first import).
 """
 import shutil

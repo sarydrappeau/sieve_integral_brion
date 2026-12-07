@@ -1,6 +1,7 @@
 r"""
 Check that the vertex cones give the volumes of polytopes, simple or
-not, full-dimensional or on the hyperplane `\sum_j t_j = 1`; check that
+not, full-dimensional or on the hyperplane `\sum_j t_j = 1`; check the
+polytopes built from inequalities against those of Sage; check that
 the grid lines follow their definition, and that the grid pieces are the
 intersections of the polytope with the cells of the grid, one per cell,
 which make up its volume.
@@ -107,6 +108,23 @@ def test_cone_volumes():
             assert len(cones) > len(vertices), name
 
 
+def test_from_inequalities():
+    cases = [(P.inequalities_list(), P.equations_list()) for P in geometry_polytopes().values()]
+    # rational coefficients; a redundant inequality; an equation among the
+    # inequalities; no point; no inequality
+    cases += [([(-1/3, 1, 0), (5/2, -1, 0), (-1/7, 0, 1), (3, 0, -2/3)], []),
+              ([(-1, 1, 0), (2, -1, 0), (-1, 0, 1), (3, 0, -1), (9, -1, -1)], []),
+              ([(-1, 1, 0), (1, -1, 0), (-1, 0, 1), (3, 0, -1)], []),
+              ([(-2, 1, 0), (1, -1, 0), (-1, 0, 1), (3, 0, -1)], []),
+              ([], [(-1, 1)])]
+    for ieqs, eqns in cases:
+        polytope = brion_geometry.polytope_from_inequalities(ieqs, eqns)
+        expected = Polyhedron(ieqs=ieqs, eqns=eqns, base_ring=QQ)
+        assert polytope == expected and polytope.dimension() == expected.dimension(), ieqs
+        for method in ("vertices_list", "inequalities_list", "equations_list"):
+            assert getattr(polytope, method)() == getattr(expected, method)(), (ieqs, method)
+
+
 def grid_cell(polytope, piece, facteur):
     r"""
     The cell of the grid of ``polytope`` which holds ``piece``, as the
@@ -188,6 +206,7 @@ def test_grid_pieces():
 TESTS = {
     "geometry/integer-algebra": (test_integer_algebra, ("quick",)),
     "geometry/cone-volumes": (test_cone_volumes, ("quick",)),
+    "geometry/from-inequalities": (test_from_inequalities, ("quick",)),
     "geometry/grid-lines": (test_grid_lines, ("quick",)),
     "geometry/grid-pieces": (test_grid_pieces, ("quick",)),
 }

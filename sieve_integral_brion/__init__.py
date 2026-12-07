@@ -16,8 +16,8 @@ Claude Opus 5.5 wrote this package.
 """
 import sage.all  # noqa: F401  (Sage must be initialised before its modules)
 
-from ._brion_sum_loader import load_brion_sum
+from ._loader import load_compiled
 
-brion_sum = load_brion_sum()
+brion_sum = load_compiled("_brion_sum")
 
 from .api import sieve_integral, sieve_integral_factors, sieve_integral_harman  # noqa: E402

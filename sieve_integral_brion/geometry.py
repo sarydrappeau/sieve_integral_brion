@@ -31,6 +31,11 @@ multiple of `2^{-10}` nearest to `f^n` (the ``sieve_integral`` library
 rounds `f^n` to three decimals instead). Each piece lies between two
 consecutive lines in each coordinate.
 
+The package computes the cones and the volumes by the functions of
+:mod:`sieve_integral_brion._cones`, which are faster. Those below,
+:func:`vertex_cones`, :func:`generator_table` and :func:`brion_volume`, are
+exact, and serve to check them.
+
 EXAMPLES::
 
     sage: from sieve_integral_brion.geometry import vertex_cones, brion_volume
@@ -58,8 +63,9 @@ Claude Opus 5.5 wrote this module, from a prototype it had written for the
 import math
 import random
 
+from ppl import C_Polyhedron, Constraint_System, Linear_Expression
 from sage.arith.misc import factorial
-from sage.geometry.polyhedron.constructor import Polyhedron
+from sage.geometry.polyhedron.parent import Polyhedra
 from sage.misc.misc_c import prod
 from sage.rings.integer_ring import ZZ
 from sage.rings.rational_field import QQ
@@ -252,6 +258,9 @@ def vertex_cones(polytope, centres, border):
     coordinates divided by ``centres``), and the simplicial cones which
     triangulate its vertex cones.
 
+    This is kept for checking purposes; the Cython version in _cones.pyx is
+    faster.
+
     INPUT:
 
     - ``polytope`` -- a polytope `P`, full-dimensional or on `\sum_j t_j =
@@ -329,6 +338,9 @@ def generator_table(cones):
     The representative of `\pm g` is the one whose first non-zero entry is
     positive.
 
+    This is kept for checking purposes; the Cython version in _cones.pyx is
+    faster.
+
     INPUT:
 
     - ``cones`` -- as returned by :func:`vertex_cones`.
@@ -403,6 +415,10 @@ def brion_volume(vertices, cones, k, check=False, seed=1):
     hyperplane `\langle\lambda, g\rangle = 0`. The terms of negative degree
     vanish, by Brion's formula, which gives a test of the cones.
 
+    This is kept for checking purposes; the Cython version in _cones.pyx
+    is faster. It returns a ball (instead of the exact value computed here),
+    and the algorithm needs only its upper-bound.
+
     INPUT:
 
     - ``vertices``, ``cones`` -- as returned by :func:`vertex_cones`.
@@ -453,6 +469,45 @@ def brion_volume(vertices, cones, k, check=False, seed=1):
     if any(negative):
         raise ArithmeticError("the cones fail Brion's formula")
     return volume / factorial(k)
+
+
+def polytope_from_inequalities(ieqs, eqns=()):
+    r"""
+    Return a Sage ``Polyhedron`` object over ``QQ`` from the provided
+    inequalities and equations. This matches what
+    ``Polyhedron(ieqs=ieqs, eqns=eqns, base_ring=QQ)`` does. This
+    implementation calls PPL with entries given as Python integers
+    (rather than Sage ``Integers``), which ``pplpy`` reads 60 times
+    faster.
+
+    EXAMPLES::
+
+        sage: from sieve_integral_brion.geometry import polytope_from_inequalities
+        sage: ieqs = [(-1/10, 1, 0, 0), (0, -1, 1, 0), (0, 0, -1, 1)]
+        sage: triangle = polytope_from_inequalities(ieqs, [(-1, 1, 1, 1)])
+        sage: P = Polyhedron(ieqs=ieqs, eqns=[(-1, 1, 1, 1)], base_ring=QQ)
+        sage: triangle == P, triangle.parent() is P.parent()
+        (True, True)
+        sage: triangle.vertices_list() == P.vertices_list()
+        True
+        sage: triangle.inequalities_list() == P.inequalities_list()
+        True
+        sage: polytope_from_inequalities(ieqs, None) == Polyhedron(ieqs=ieqs, base_ring=QQ)
+        True
+    """
+    if eqns is None:
+        eqns = ()
+    system = Constraint_System()
+    for rows, equation in ((ieqs, False), (eqns, True)):
+        for row in rows:
+            row = [QQ(c) for c in row]
+            scale = math.lcm(*(int(c.denominator()) for c in row))
+            entries = [int(c.numerator()) * (scale // int(c.denominator())) for c in row]
+            expression = Linear_Expression(entries[1:], entries[0])
+            system.insert(expression == 0 if equation else expression >= 0)
+    # the Sage polyhedron of a polyhedron of PPL
+    parent = Polyhedra(QQ, len((ieqs or eqns)[0]) - 1, backend="ppl")
+    return parent.element_class(parent, None, None, C_Polyhedron(system))
 
 
 def grid_lines(low, high, facteur):
@@ -539,7 +594,7 @@ def grid_parts(polytope, facteur):
         for a, b in zip([low] + cuts, cuts + [high]):
             above = [-a] + [int(i == j) for i in range(d)]
             below = [b] + [-int(i == j) for i in range(d)]
-            part = Polyhedron(ieqs=inequalities + [above, below], eqns=equations, base_ring=QQ)
+            part = polytope_from_inequalities(inequalities + [above, below], equations)
             if part.dimension() == dimension:  # drop the pieces of zero volume
                 yield from parts(part, j + 1)
 
