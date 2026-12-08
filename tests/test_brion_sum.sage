@@ -2,8 +2,9 @@ r"""
 Check that the sum of BrionSum over the conical product rule approaches
 integrals of closed form along each of its paths: no weight, a polynomial
 weight (with exponents in a box or not), the factor `Q(\psi(t)/t_s)`, and
-both, on full-dimensional polytopes and on the hyperplane `\sum_j t_j = 1`;
-and that a vertex with several cones adds them up.
+both, on full-dimensional polytopes and on the hyperplane `\sum_j t_j = 1`,
+in several orders of the coordinates; and that a vertex with several cones
+adds them up.
 Check also that the nodes split into chunks, and that the nodes where the
 integrand is singular, or too wide, are returned.
 """
@@ -135,10 +136,18 @@ def test_closed_forms():
 def test_dimension_three():
     R = BRION_SUM_FIELD
     box = Polyhedron(vertices=list(itertools.product((1, 2), (1, 3), (2, 5))))
-    expected = R(2).log() * R(3).log() * R(5/2).log()
+    Y = PolynomialRing(QQ, 1, "y")
+    y = Y.gen()
+    t1_over_t2 = ([0, 1], 1, (0, (1, 0, 0)))
+    cases = [
+        ({}, R(2).log() * R(3).log() * R(5/2).log()),
+        ({"ratio": t1_over_t2}, 2/3 * R(5/2).log()),
+        ({"weight": (y, [(0, (1, 0, 0))]), "ratio": t1_over_t2}, R(5/2).log()),
+    ]
     for order in (None, [2, 0, 1], [1, 2, 0]):
-        value = brion_sum_value(box, 16, order=order)
-        assert abs(value - expected) < 10^-12, (order, value)
+        for options, expected in cases:
+            value = brion_sum_value(box, 16, order=order, **options)
+            assert abs(value - expected) < 10^-12, (order, options, value)
     # the docstring example of the library's sieve_integral
     simplex = Polyhedron(eqns=[(-1, 1, 1, 1)],
                          ieqs=[(-1/7, 1, 0, 0), (0, -1, 1, 0), (0, 0, -1, 1)])

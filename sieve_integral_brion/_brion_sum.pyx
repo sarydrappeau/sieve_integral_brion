@@ -1,6 +1,5 @@
 # distutils: libraries = flint
-r"""
-The main methods underlying the integral computation in the "radial
+r"""The main methods underlying the integral computation in the "radial
 Brion" method (using Brion's formula, integrated along the radial
 variable): compute the sum of the integrand `G` given by Brion's
 formula over the nodes of a conical product rule on the standard
@@ -45,6 +44,13 @@ where
   (-1)^e \ell^e (H_e - \log \ell)/e!` for `e \geq 0`, `H_e` the harmonic
   number.
 
+The nodes are visited with the last index of the rule moving fastest,
+so that only the values of `x_{d - 1}` and `x_d` change from one node
+to the next.  The sum of the `d - 2` first terms in the dot product
+`a_g` is precomputed (with 64 more bits of precision) before the last
+index's loop, so that only two terms need to be added on top to
+get `a_g`. The same goes for `\ell_v`.
+
 The cones of each vertex are summed into a buffer of the coefficients
 `c_{v, \beta, l}`. We treat each vertex separately, discarding a
 vertex's data as we move on to the next vertex. The coefficients `Y^C`
@@ -82,6 +88,7 @@ AI DISCLOSURE:
 
 Claude Opus 5.5 wrote this module, from a prototype it had written for the
 ``sieve_integral`` library.
+
 """
 from cpython.mem cimport PyMem_Malloc, PyMem_Free
 from sage.libs.flint.types cimport arb_ptr, arb_t, slong
@@ -93,8 +100,8 @@ from sage.rings.real_arb import RealBallField
 
 # the numbers of ball arrays and of integer arrays of a BrionSum
 cdef enum:
-    _NARB_ARRAYS = 30
-    _NINT_ARRAYS = 7
+    _NARB_ARRAYS = 33
+    _NINT_ARRAYS = 6
 
 
 cdef void _set_values(arb_ptr target, values, field):
@@ -181,6 +188,7 @@ cdef class BrionSum:
       the nodes whose value is not finite are.
     """
     cdef slong prec, d, k, V, ngen, ncones, rank, F, NS, DQ, M, E
+    # divisor: the position of x_s among x_1, ..., x_d
     cdef slong shift, divisor, tolerance_exponent
     cdef bint has_tolerance, need_log
     # the ball arrays, each allocated on its own: their pointers and sizes,
@@ -197,18 +205,22 @@ cdef class BrionSum:
     # the rule
     cdef long *msize
     cdef long *offsets
-    cdef long *order
     cdef arb_ptr nodes, complements, weights
-    # the polytope and the weight
+    # the polytope and the weight, the coordinates of the vertices and
+    # generators in the order of the rule
     cdef arb_ptr vertices, generators, slopes, psi_slopes, psi_values, dets
     cdef arb_ptr T, q, factorial, hconst_harm, hconst_fact
     cdef long *cone_vertex
     cdef long *cone_gens
     cdef long *pred
     cdef long *degree
-    # the work space of a node: a_g and 1/a_g in a and ia, alpha_{f,g} in y,
-    # alpha_{psi,g} in ypsi, c_{v,beta,l} in gamma, Y^C in H
-    cdef arb_ptr x, a, ia, y, ypsi, gamma, H, Ssum, zk, qx, R
+    # the work space of a run of the last index: the sums of the first d - 2
+    # terms of the a_g and of the l_v in A and L
+    cdef arb_ptr A, L
+    # the work space of a node: x_1, ..., x_d in x, a_g and 1/a_g in a and
+    # ia, l_v in ell, alpha_{f,g} in y, alpha_{psi,g} in ypsi, c_{v,beta,l}
+    # in gamma, Y^C in H
+    cdef arb_ptr x, a, ia, ell, y, ypsi, gamma, H, Ssum, zk, qx, R
     cdef arb_ptr ellpow, iellpow, u, Vn, tmp
 
     def __cinit__(self):
@@ -291,7 +303,7 @@ cdef class BrionSum:
             self.divisor = -1
         else:
             self.DQ = len(ratio[0]) - 1
-            self.divisor = ratio[1]
+            self.divisor = list(order).index(ratio[1])
         self.M = self.NS * (self.DQ + 1)
         # logarithms appear as soon as some R(a) has a <= 0
         self.need_log = shift - self.E <= 0
@@ -323,9 +335,12 @@ cdef class BrionSum:
         self.factorial   = self._arb_array(self.DQ + 1)
         self.hconst_harm = self._arb_array(self.E + 1)
         self.hconst_fact = self._arb_array(self.E + 1)
+        self.A           = self._arb_array(self.ngen)
+        self.L           = self._arb_array(self.V)
         self.x           = self._arb_array(self.d)
         self.a           = self._arb_array(self.ngen)
         self.ia          = self._arb_array(self.ngen)
+        self.ell         = self._arb_array(self.V)
         self.y           = self._arb_array(self.ngen * self.F)
         self.ypsi        = self._arb_array(self.ngen if self.DQ > 0 else 0)
         self.gamma       = self._arb_array(self.M)
@@ -343,7 +358,6 @@ cdef class BrionSum:
         # allocation of the arrays of integers
         self.msize       = self._int_array(self.k)
         self.offsets     = self._int_array(self.k)
-        self.order       = self._int_array(self.d)
         self.cone_vertex = self._int_array(self.ncones)
         self.cone_gens   = self._int_array(self.ncones * self.rank)
         self.pred        = self._int_array(self.M * (self.F + 1))
@@ -364,14 +378,14 @@ cdef class BrionSum:
                 arb_sub(self.complements + pos + j, self.complements + pos + j,
                         self.nodes + pos + j, prec)
             pos += len(nodes)
-        for i in range(self.d):
-            self.order[i] = order[i]
 
         # the polytope
         for i in range(self.V):
-            _set_values(self.vertices + i * self.d, vertices[i], field)
+            _set_values(self.vertices + i * self.d, [vertices[i][j] for j in order],
+                        field)
         for i in range(self.ngen):
-            _set_values(self.generators + i * self.d, generators[i], field)
+            _set_values(self.generators + i * self.d, [generators[i][j] for j in order],
+                        field)
             if self.F:
                 _set_values(self.slopes + i * self.F, slopes[i], field)
         # the signs of the rays go into the determinants: 1/a_{-g} = -1/a_g
@@ -453,17 +467,16 @@ cdef class BrionSum:
 
     cdef void _vertex_term(self, slong v, arb_ptr value):
         # adds the term of the vertex v, from its coefficients in self.gamma
-        # also assumes that self.qx was computed (in _integrand)
+        # also assumes that self.qx and self.ell were computed (in _integrand)
         cdef slong i, e, l
         cdef slong prec = self.prec
         cdef arb_ptr t = self.tmp
-        cdef arb_ptr ell = self.tmp + 1
+        cdef arb_ptr ell = self.ell + v
         cdef arb_ptr logell = self.tmp + 2
         cdef arb_ptr inv = self.tmp + 3
         cdef arb_ptr z = self.tmp + 4
         cdef arb_ptr total = self.tmp + 5
         cdef arb_ptr psipow = self.tmp + 6
-        arb_dot(ell, NULL, 0, self.x, 1, self.vertices + v * self.d, 1, self.d, prec)
         if self.need_log:
             arb_log(logell, ell, prec)
         if self.M == 1:
@@ -538,8 +551,30 @@ cdef class BrionSum:
                     self.DQ + 1, prec)
         arb_dot(value, value, 0, self.T + v * self.NS, 1, self.u, 1, self.NS, prec)
 
+    cdef void _prefix(self):
+        # the sums of the first d - 2 terms of the a_g and of the l_v, at the
+        # node in self.x, into self.A and self.L
+        cdef slong g, v
+        for g in range(self.ngen):
+            arb_dot(self.A + g, NULL, 0, self.x, 1, self.generators + g * self.d, 1,
+                    self.k - 1, self.prec + 64)
+        for v in range(self.V):
+            arb_dot(self.L + v, NULL, 0, self.x, 1, self.vertices + v * self.d, 1,
+                    self.k - 1, self.prec + 64)
+
+    cdef void _dots(self):
+        # the a_g and the l_v at the node in self.x, from self.A and self.L
+        cdef slong g, v
+        for g in range(self.ngen):
+            arb_dot(self.a + g, self.A + g, 0, self.x + self.k - 1, 1,
+                    self.generators + g * self.d + self.k - 1, 1, 2, self.prec)
+        for v in range(self.V):
+            arb_dot(self.ell + v, self.L + v, 0, self.x + self.k - 1, 1,
+                    self.vertices + v * self.d + self.k - 1, 1, 2, self.prec)
+
     cdef void _integrand(self, arb_ptr value):
-        # G at the node in self.x
+        # G at the node in self.x, whose sums of _prefix are in self.A and
+        # self.L
         cdef slong g, f, c, i, idx, p, nf1, v, current
         cdef bint first
         cdef long *gens
@@ -548,9 +583,8 @@ cdef class BrionSum:
         cdef arb_ptr t = self.tmp
         cdef arb_ptr pi = self.tmp + 7
         nf1 = self.F + 1
+        self._dots()
         for g in range(self.ngen):
-            arb_dot(self.a + g, NULL, 0, self.x, 1, self.generators + g * self.d, 1,
-                    self.d, prec)
             arb_inv(self.ia + g, self.a + g, prec)
             # the alpha_{f,g} enter the recurrence only if beta takes
             # several values
@@ -622,10 +656,10 @@ cdef class BrionSum:
         arb_one(weight)
         for i in range(self.k):
             n = self.offsets[i] + index[i]
-            arb_mul(self.x + self.order[i], prefix, self.nodes + n, self.prec)
+            arb_mul(self.x + i, prefix, self.nodes + n, self.prec)
             arb_mul(prefix, prefix, self.complements + n, self.prec)
             arb_mul(weight, weight, self.weights + n, self.prec)
-        arb_set(self.x + self.order[self.k], prefix)
+        arb_set(self.x + self.k, prefix)
 
     cdef bint _accept(self, arb_ptr value):
         if not arb_is_finite(value):
@@ -669,7 +703,7 @@ cdef class BrionSum:
         """
         cdef RealBall result = RealBall.__new__(RealBall)
         cdef slong i, limit
-        cdef bint done
+        cdef bint done, moved
         cdef long *index = <long *> PyMem_Malloc(max(1, self.k) * sizeof(long))
         cdef arb_t weight, value, total
         if index == NULL:
@@ -685,6 +719,7 @@ cdef class BrionSum:
                     for i in range(self.k):
                         index[i] = multi[i]
                     self._point(index, weight)
+                    self._prefix()
                     self._integrand(value)
                     if self._accept(value):
                         arb_addmul(total, weight, value, self.prec)
@@ -697,14 +732,18 @@ cdef class BrionSum:
                     index[i] = 0
                 index[0] = first_lo
                 done = first_lo >= first_hi
+                moved = True
                 while not done:
                     self._point(index, weight)
+                    if moved:
+                        self._prefix()
                     self._integrand(value)
                     if self._accept(value):
                         arb_addmul(total, weight, value, self.prec)
                     else:
                         failed.append(tuple(index[i] for i in range(self.k)))
-                    # odometer, the last index fastest
+                    # odometer, the last index fastest; moved: whether an
+                    # index other than the last one moved
                     i = self.k - 1
                     while True:
                         index[i] += 1
@@ -716,6 +755,7 @@ cdef class BrionSum:
                             break
                         index[i] = 0
                         i -= 1
+                    moved = i < self.k - 1
             result._parent = RealBallField(self.prec)
             arb_set(result.value, total)
         finally:
@@ -764,9 +804,9 @@ cdef class BrionSum:
             for i in range(self.k):
                 index[i] = multi[i]
             self._point(index, weight)
+            self._prefix()
+            self._dots()
             for g in range(self.ngen):
-                arb_dot(self.a + g, NULL, 0, self.x, 1, self.generators + g * self.d, 1,
-                        self.d, self.prec)
                 if arb_contains_zero(self.a + g):
                     zeros.append(g)
         finally:
