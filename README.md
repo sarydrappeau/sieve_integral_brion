@@ -106,3 +106,45 @@ PYTHONPATH=$PWD sage -t --long sieve_integral_brion/*.py sieve_integral_brion/*.
 The examples' tests compare with the library's values, kept in
 `tests/fixtures/example_references.json`, and those of $h$ with
 `tests/fixtures/h_references.json` and the sample `examples/h/hbar-echantillon.json`.
+
+## Timings
+
+Against the `sieve_integral` library (commit 3811724, with its default
+Chebyshev expansion and its split engine on the modified LattE), on
+2026-12-08, the package at 5fa5703, on an idle 8-core machine, both
+programs on their pool of 7 worker processes (Sage 11.0.beta0). Each
+computation was run once by each program, then three more times, the two
+alternating; the times are the wall-clock medians of these three runs.
+Every value overlaps its reference and the other program's value.
+
+| examples | library | package | ratio |
+| --- | --- | --- | --- |
+| all 80 | 148.4 s | 11.1 s | 13.3 |
+| Chen (2) | 1.20 s | 0.02 s | 68 |
+| Ford–Maynard (5) | 2.04 s | 0.12 s | 16.5 |
+| Maynard (9) | 9.40 s | 2.43 s | 3.9 |
+| Merikoski (5) | 4.68 s | 0.72 s | 6.5 |
+| Stadlmann 40 and 41 (dimension 6) | 82.6 s | 3.28 s | 25.2 |
+| Stadlmann, the other 57 | 48.5 s | 4.55 s | 10.7 |
+
+Per example, the ratio goes from 0.66 to 96 (median 5.5): the package is
+slower on stadlmann/37 and stadlmann/57 only, which take less than 0.1 s
+either way. Its radii are smaller on all 80 examples (by a factor 9 for the
+median).
+
+$\bar h(\alpha, \beta)$ of `examples/h/`, at the precision `(50, 14)` of the
+sample, with the library's script and with the package's: the times of
+`h_bar`, the median of three runs as above at (0.4, 0.6) and (0.45, 0.5),
+and a single run elsewhere (after a warm-up, but for the last two points),
+and the radii of $\bar h_2$.
+
+| $(\alpha, \beta)$ | library | package | ratio |
+| --- | --- | --- | --- |
+| (0.4, 0.6) | 0.04 s, radius 6.9e-5 | 0.01 s, radius 2.3e-6 | 4.6 |
+| (0.2, 0.31) | 0.09 s, radius 9.8e-5 | 0.09 s, radius 4.1e-5 | 1.0 |
+| (0.3, 0.39) | 0.34 s, radius 6.1e-4 | 0.15 s, radius 1.2e-4 | 2.4 |
+| (0.45, 0.5) | 0.63 s, radius 1.6e-3 | 0.23 s, radius 2.3e-4 | 2.8 |
+| (0.4, 0.45) | 2.41 s, radius 3.1e-3 | 0.38 s, radius 5.1e-4 | 6.4 |
+| (0.21, 0.24) | 23.0 s, radius 6.1e-3 | 3.02 s, radius 1.5e-3 | 7.6 |
+| (0.34, 0.36) | 276 s, radius 3.5e-2 | 18.3 s, radius 9.2e-3 | 15.1 |
+| (0.33, 0.35) | 338 s, radius 3.4e-2 | 20.9 s, radius 9.3e-3 | 16.2 |
