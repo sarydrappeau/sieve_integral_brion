@@ -94,7 +94,7 @@ from sage.rings.real_arb import RealBallField
 # the numbers of ball arrays and of integer arrays of a BrionSum
 cdef enum:
     _NARB_ARRAYS = 30
-    _NINT_ARRAYS = 8
+    _NINT_ARRAYS = 7
 
 
 cdef void _set_values(arb_ptr target, values, field):
@@ -204,7 +204,6 @@ cdef class BrionSum:
     cdef arb_ptr T, q, factorial, hconst_harm, hconst_fact
     cdef long *cone_vertex
     cdef long *cone_gens
-    cdef long *cone_signs
     cdef long *pred
     cdef long *degree
     # the work space of a node: a_g and 1/a_g in a and ia, alpha_{f,g} in y,
@@ -252,9 +251,8 @@ cdef class BrionSum:
     def __init__(self, slong prec, factors, vertices, generators, cones,
                  slong shift, order=None, exponents=None, slopes=None,
                  derivatives=None, ratio=None, tolerance_exponent=None):
-        cdef slong i, j, s, f, idx, l, pos
+        cdef slong i, j, s, f, idx, l, pos, e
         cdef long *gens
-        cdef long *signs
         cdef long *row
         if self.narb_arrays:
             raise RuntimeError("this BrionSum is already initialised")
@@ -348,7 +346,6 @@ cdef class BrionSum:
         self.order       = self._int_array(self.d)
         self.cone_vertex = self._int_array(self.ncones)
         self.cone_gens   = self._int_array(self.ncones * self.rank)
-        self.cone_signs  = self._int_array(self.ncones * self.rank)
         self.pred        = self._int_array(self.M * (self.F + 1))
         self.degree      = self._int_array(self.M)
 
@@ -377,14 +374,32 @@ cdef class BrionSum:
             _set_values(self.generators + i * self.d, generators[i], field)
             if self.F:
                 _set_values(self.slopes + i * self.F, slopes[i], field)
+        # the signs of the rays go into the determinants: 1/a_{-g} = -1/a_g
+        signed = []
         for c in range(self.ncones):
             self.cone_vertex[c] = cones[c][0]
             gens = &self.cone_gens[c * self.rank]
-            signs = &self.cone_signs[c * self.rank]
+            det = cones[c][2]
             for i, (g, sign) in enumerate(cones[c][1]):
                 gens[i] = g
-                signs[i] = sign
-        _set_values(self.dets, [c[2] for c in cones], field)
+                det = -det if sign < 0 else det
+            signed.append(det)
+        _set_values(self.dets, signed, field)
+
+        # R(a) = K_a rho_a: rho_a = l^{-a} and K_a = (a - 1)! for a = 1 ..
+        # DQ + 1, rho_{-e} = l^e (H_e - log l) and K_{-e} = (-1)^e/e! for
+        # e = 0 .. E; the K_a, and the H_e
+        arb_one(self.factorial)
+        for i in range(1, self.DQ + 1):
+            arb_mul_si(self.factorial + i, self.factorial + i - 1, i, prec)
+        arb_one(self.hconst_fact)
+        arb_zero(self.hconst_harm)
+        for i in range(1, self.E + 1):
+            arb_div_si(self.hconst_fact + i, self.hconst_fact + i - 1, -i, prec)
+            arb_one(self.hconst_harm + i)
+            arb_div_si(self.hconst_harm + i, self.hconst_harm + i, i, prec)
+            arb_add(self.hconst_harm + i, self.hconst_harm + i,
+                    self.hconst_harm + i - 1, prec)
 
         # the weight
         for i in range(self.V):
@@ -398,6 +413,15 @@ cdef class BrionSum:
             _set_values(self.q, ratio[0], field)
             _set_values(self.psi_slopes, ratio[2], field)
             _set_values(self.psi_values, ratio[3], field)
+        if self.DQ == 0:
+            # Q is the constant q_0: T_{v,beta} becomes T_{v,beta} q_0
+            # K_{sigma - |beta|}, and the vertex term takes the rho_a for the
+            # R(a) (K_0 = K_1 = 1)
+            for i in range(self.V * self.NS):
+                arb_mul(self.T + i, self.T + i, self.q, prec)
+                e = degrees[i % self.NS] - shift
+                if e > 0:
+                    arb_mul(self.T + i, self.T + i, self.hconst_fact + e, prec)
 
         # idx = s (DQ + 1) + l: its predecessors along the zeta_f, then
         # along xi, -1 if there is none
@@ -410,19 +434,6 @@ cdef class BrionSum:
                 p = predecessors[s][f]
                 row[f] = p * (self.DQ + 1) + l if p >= 0 else -1
             row[self.F] = idx - 1 if l > 0 else -1
-
-        # (a - 1)! for a = 1 .. DQ + 1; (-1)^e/e! and H_e for e = 0 .. E
-        arb_one(self.factorial)
-        for i in range(1, self.DQ + 1):
-            arb_mul_si(self.factorial + i, self.factorial + i - 1, i, prec)
-        arb_one(self.hconst_fact)
-        arb_zero(self.hconst_harm)
-        for i in range(1, self.E + 1):
-            arb_div_si(self.hconst_fact + i, self.hconst_fact + i - 1, -i, prec)
-            arb_one(self.hconst_harm + i)
-            arb_div_si(self.hconst_harm + i, self.hconst_harm + i, i, prec)
-            arb_add(self.hconst_harm + i, self.hconst_harm + i,
-                    self.hconst_harm + i - 1, prec)
 
     def __dealloc__(self):
         cdef slong i
@@ -457,9 +468,8 @@ cdef class BrionSum:
             arb_log(logell, ell, prec)
         if self.M == 1:
             # T_v q_0 c_v R(sigma): -log l on the full dimension, 1/l on
-            # a hyperplane
-            arb_mul(t, self.gamma, self.T + v * self.NS, prec)
-            arb_mul(t, t, self.q, prec)
+            # a hyperplane (T_v holds T_v q_0)
+            arb_mul(t, self.gamma, self.T + v, prec)
             if self.shift == 0:
                 arb_submul(value, t, logell, prec)
             else:
@@ -479,22 +489,33 @@ cdef class BrionSum:
             arb_mul(total, total, inv, prec)
             arb_addmul(value, total, self.T + v * self.NS, prec)
             return
-        # R(a) at index a + E, for a = -E .. DQ + 1
-        # Here we have shift = 0 or E > 0, so need_log is true.
+        # R(a) at index a + E, for a = -E .. DQ + sigma; when DQ = 0, rho_a
+        # in its place (T holding the K_a). Here we have shift = 0 or E > 0,
+        # so need_log is true.
+        arb_neg(self.R + self.E, logell)
         arb_one(self.ellpow)
         for e in range(1, self.E + 1):
             arb_mul(self.ellpow + e, self.ellpow + e - 1, ell, prec)
-        for e in range(self.E + 1):
-            # (-1)^e/e! l^e (H_e - log l)
             arb_sub(t, self.hconst_harm + e, logell, prec)
-            arb_mul(t, t, self.ellpow + e, prec)
-            arb_mul(self.R + self.E - e, t, self.hconst_fact + e, prec)
-        arb_one(self.iellpow)
-        arb_inv(self.iellpow + 1, ell, prec)
-        for i in range(2, self.DQ + 2):
+            arb_mul(self.R + self.E - e, t, self.ellpow + e, prec)
+            if self.DQ > 0:
+                arb_mul(self.R + self.E - e, self.R + self.E - e, self.hconst_fact + e,
+                        prec)
+        if self.DQ + self.shift > 0:
+            arb_one(self.iellpow)
+            arb_inv(self.iellpow + 1, ell, prec)
+        for i in range(2, self.DQ + self.shift + 1):
             arb_mul(self.iellpow + i, self.iellpow + i - 1, self.iellpow + 1, prec)
-        for i in range(1, self.DQ + 2):
+        for i in range(1, self.DQ + self.shift + 1):
             arb_mul(self.R + self.E + i, self.factorial + i - 1, self.iellpow + i, prec)
+        if self.DQ == 0:
+            # u_s = c_{v,beta_s} rho_{sigma - |beta_s|}, then
+            # value += sum_s T_{v,beta_s} q_0 K_{sigma - |beta_s|} u_s
+            for i in range(self.NS):
+                arb_mul(self.u + i, self.gamma + i,
+                        self.R + self.E - self.degree[i] + self.shift, prec)
+            arb_dot(value, value, 0, self.T + v * self.NS, 1, self.u, 1, self.NS, prec)
+            return
         # zk[i, e] = psi(v)^i/i! R(i - e + sigma), then
         # Ssum[l, e] = sum_i q_{l+i} x_s^{l+i} zk[i, e]
         arb_one(psipow)
@@ -520,8 +541,8 @@ cdef class BrionSum:
     cdef void _integrand(self, arb_ptr value):
         # G at the node in self.x
         cdef slong g, f, c, i, idx, p, nf1, v, current
+        cdef bint first
         cdef long *gens
-        cdef long *signs
         cdef long *row
         cdef slong prec = self.prec
         cdef arb_ptr t = self.tmp
@@ -531,9 +552,12 @@ cdef class BrionSum:
             arb_dot(self.a + g, NULL, 0, self.x, 1, self.generators + g * self.d, 1,
                     self.d, prec)
             arb_inv(self.ia + g, self.a + g, prec)
-            for f in range(self.F):
-                arb_mul(self.y + g * self.F + f, self.slopes + g * self.F + f,
-                        self.ia + g, prec)
+            # the alpha_{f,g} enter the recurrence only if beta takes
+            # several values
+            if self.NS > 1:
+                for f in range(self.F):
+                    arb_mul(self.y + g * self.F + f, self.slopes + g * self.F + f,
+                            self.ia + g, prec)
             if self.DQ > 0:
                 arb_mul(self.ypsi + g, self.psi_slopes + g, self.ia + g, prec)
         # x_s^n q_n
@@ -548,21 +572,24 @@ cdef class BrionSum:
         current = -1
         for c in range(self.ncones):
             v = self.cone_vertex[c]
-            if v != current:
+            first = v != current
+            if first:
                 if current >= 0:
                     self._vertex_term(current, value)
                 current = v
-                for idx in range(self.M):
-                    arb_zero(self.gamma + idx)
+            # pi_C = |det C| prod_g a_g^{-1}, the signs of the rays being
+            # in self.dets
             arb_set(pi, self.dets + c)
             gens = &self.cone_gens[c * self.rank]
-            signs = &self.cone_signs[c * self.rank]
             for i in range(self.rank):
                 arb_mul(pi, pi, self.ia + gens[i], prec)
-                if signs[i] < 0:
-                    arb_neg(pi, pi)
+            # the buffer gets pi_C Y^C from the first cone of the vertex,
+            # then adds it for the others
             if self.M == 1:
-                arb_add(self.gamma, self.gamma, pi, prec)
+                if first:
+                    arb_set(self.gamma, pi)
+                else:
+                    arb_add(self.gamma, self.gamma, pi, prec)
                 continue
             arb_one(self.H)
             for idx in range(1, self.M):
@@ -581,8 +608,10 @@ cdef class BrionSum:
                     p = row[self.F]
                     if p >= 0:
                         arb_addmul(self.H + idx, self.ypsi + g, self.H + p, prec)
-            for idx in range(self.M):
-                arb_addmul(self.gamma + idx, pi, self.H + idx, prec)
+            if first:
+                _arb_vec_scalar_mul(self.gamma, self.H, self.M, pi, prec)
+            else:
+                _arb_vec_scalar_addmul(self.gamma, self.H, self.M, pi, prec)
         self._vertex_term(current, value)
 
     cdef void _point(self, long *index, arb_ptr weight):

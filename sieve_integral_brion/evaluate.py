@@ -101,9 +101,11 @@ ATTEMPTS = 4
 # the ratios of the grids tried in turn on a piece, with facteur="auto"
 AUTO_FACTEURS = (4, 2.5, 1.6, 1.3, 1.15)
 
-# the seconds of one unit of work (an operation on balls) in the
-# evaluation, measured on the examples; the cost of a piece is its work
-# plus the CPU time of its preparation, in these units
+# the seconds of one unit of work (an operation on balls): the cost of a
+# piece is its work plus the CPU time of its preparation, in these units.
+# The evaluation takes about 1.4e-8 s per unit (on the examples, h_bar and
+# the synth fixtures); the lower value offsets the grids which "auto"
+# prepares and then rejects, which the cost leaves out
 SECONDS_PER_WORK = 1.1e-8
 
 # a piece whose work is below this many times the CPU time of its

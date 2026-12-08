@@ -2,7 +2,8 @@ r"""
 Check that the sum of BrionSum over the conical product rule approaches
 integrals of closed form along each of its paths: no weight, a polynomial
 weight (with exponents in a box or not), the factor `Q(\psi(t)/t_s)`, and
-both, on full-dimensional polytopes and on the hyperplane `\sum_j t_j = 1`.
+both, on full-dimensional polytopes and on the hyperplane `\sum_j t_j = 1`;
+and that a vertex with several cones adds them up.
 Check also that the nodes split into chunks, and that the nodes where the
 integrand is singular, or too wide, are returned.
 """
@@ -145,6 +146,25 @@ def test_dimension_three():
     assert abs(value - R(0.956913527101737)) < 10^-12, value
 
 
+def test_non_simple():
+    # the apex of the pyramid has two cones; the plane t_1 = t_2 cuts it into
+    # two simplices with the same bounding box, whose integrands add up to
+    # its own at every node
+    apex, base = (3/2, 3/2, 3), [(1, 1, 1), (2, 1, 1), (1, 2, 1), (2, 2, 1)]
+    pyramid = Polyhedron(vertices=base + [apex])
+    halves = [Polyhedron(vertices=[(1, 1, 1), (2, 2, 1), corner, apex])
+              for corner in ((2, 1, 1), (1, 2, 1))]
+    assert len(brion_sum_data(pyramid)[0]["cones"]) == 6
+    Y2 = PolynomialRing(QQ, 2, "y")
+    y0, y1 = Y2.gens()
+    t1, t3 = [(0, (1, 0, 0))], [(0, (0, 0, 1))]
+    for options in ({}, {"weight": (y0^2 * y1, t1 + t3)},
+                    {"ratio": ([1, 1], 2, (0, (1, 0, 0)))}):
+        whole = brion_sum_value(pyramid, 12, **options)
+        parts = sum(brion_sum_value(half, 12, **options) for half in halves)
+        assert whole.overlaps(parts), (options, whole, parts)
+
+
 def test_chunks():
     box = Polyhedron(vertices=list(itertools.product((1, 2), (1, 3), (2, 5))))
     data, _ = brion_sum_data(box)
@@ -224,6 +244,7 @@ def test_validation():
 TESTS = {
     "brion_sum/closed-forms": (test_closed_forms, ("quick",)),
     "brion_sum/dimension-three": (test_dimension_three, ("quick",)),
+    "brion_sum/non-simple": (test_non_simple, ("quick",)),
     "brion_sum/chunks": (test_chunks, ("quick",)),
     "brion_sum/failed-nodes": (test_failed_nodes, ("quick",)),
     "brion_sum/validation": (test_validation, ("quick",)),
