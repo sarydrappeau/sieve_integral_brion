@@ -353,11 +353,12 @@ def perturbed_centres(polytope, rng):
                  for a, b in zip(mini, maxi))
 
 
-def prepare_piece(polytope, border, precision, integrand=PLAIN, centres=None):
+def prepare_piece(polytope, border, precision, integrand=PLAIN, centres=None,
+                  negligible=NEGLIGIBLE):
     r"""
     Return the data of the radial Brion sum of ``integrand`` on
     ``polytope`` and the bound on its error, or its trivial bound if that
-    is negligible.
+    is below ``negligible`` times `2^{-p}`.
 
     INPUT:
 
@@ -373,6 +374,8 @@ def prepare_piece(polytope, border, precision, integrand=PLAIN, centres=None):
 
     - ``centres`` (default: the midpoints of the ranges of the coordinates)
       -- the `c_j`, rational numbers inside these ranges.
+
+    - ``negligible`` (default: ``NEGLIGIBLE``) -- a positive rational number.
 
     OUTPUT: a :class:`PreparedPiece`, or a :class:`Trivial` piece.
 
@@ -412,7 +415,7 @@ def prepare_piece(polytope, border, precision, integrand=PLAIN, centres=None):
     # the trivial bound of the plain integrand, then with the weight
     size = prefactor * volume / prod(1 - r for r in rhos)
     trivial = size * weight.mass
-    if trivial < NEGLIGIBLE * budget:
+    if trivial < negligible * budget:
         if weight.nonnegative:
             return Trivial(trivial / 2, trivial / 2)
         return Trivial(QQ(0), trivial)

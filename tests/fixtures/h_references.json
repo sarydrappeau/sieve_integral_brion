@@ -1,0 +1,12 @@
+{"provenance": {"branch": "h-script-update", "commit": "8695a82", "cores": 8, "date": "2026-10-27T14:34:47+01:00", "latte": "/home/sary/Applications/sage/local/bin/integrate", "sage": "11.0.beta0"},
+ "note": "The sieve_integral library's regression references for the three example values of Computation of h/computation_of_h.sage (tests/reference_values.json, last changed by fa7a669), what its code gave at each one's own precision on the commit of the provenance; not certified values. The precision is the pair (p0, p1) of h_bar; the value is its fourth component.",
+ "references": {
+  "h/0.4-0.6": {"mid": "8423/16384", "prec": 14, "precision": "(50, 14)", "rad": "71672485/549755813888", "value": "[0.514 +/- 2.30e-4]"},
+  "h/0.45-0.5": {"mid": "10263/16384", "prec": 14, "precision": "(50, 14)", "rad": "307161491/34359738368", "value": "[0.6 +/- 0.0354]"},
+  "h/1over6-1over2": {"mid": "95589/524288", "prec": 20, "precision": "(50, 20)", "rad": "536870973/2251799813685248", "value": "[0.182322 +/- 6.90e-7]"}
+ },
+ "notebook_note": "The values printed in the outputs of the library's notebook Computation of h(alpha, beta).ipynb, as the balls they print (its test_examples.sage, NOTEBOOK_H). Its value at (0.4, 0.6) is left out: it is not an enclosure, the notebook taking h_bar2 = 0 for beta > 1/2.",
+ "notebook": {
+  "h/0.45-0.5": {"mid": "3/5", "prec": 14, "rad": "71/2000", "value": "[0.6 +/- 0.0355]"},
+  "h/1over6-1over2": {"mid": "91161/500000", "prec": 20, "rad": "69/100000000", "value": "[0.182322 +/- 6.90e-7]"}
+ }}

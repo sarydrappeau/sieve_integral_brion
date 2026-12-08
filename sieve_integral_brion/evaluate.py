@@ -73,7 +73,7 @@ from sage.rings.rational_field import QQ
 from ._loader import load_compiled
 from .geometry import bad_pairs, grid_lines, grid_parts, polytope_from_inequalities, primitive
 from .inputs import eqn_sum_one
-from .pieces import DegreeTooHigh, Trivial, perturbed_centres, prepare_piece
+from .pieces import NEGLIGIBLE, DegreeTooHigh, Trivial, perturbed_centres, prepare_piece
 from .rules import conical_factors, next_config
 
 BrionSum = load_compiled("_brion_sum").BrionSum
@@ -383,13 +383,17 @@ class Refine:
     whole. If it is already prepared, it is given as ``piece``, with the CPU
     time ``seconds`` its preparation took. If it is not, and there is a
     single grid (a fixed ``facteur``), it is cut by that grid without
-    comparing costs.
+    comparing costs. If ``negligible`` is given, the polytope is first
+    prepared with this threshold for its trivial bound, in place of
+    ``NEGLIGIBLE`` (:func:`~sieve_integral_brion.pieces.prepare_piece`), and
+    integrated by that bound if it is below.
     """
     problem: Problem
     ieqs: tuple
     grids: tuple = ()
     piece: object = None
     seconds: float = 0.0
+    negligible: object = None
 
     def polytope(self):
         r"""
@@ -439,13 +443,15 @@ def inequalities(polytope):
     return tuple(tuple(row) for row in polytope.inequalities_list())
 
 
-def prepared(polytope, problem):
+def prepared(polytope, problem, negligible=None):
     r"""
-    Return ``polytope`` of ``problem``, prepared, and the seconds of CPU
+    Return ``polytope`` of ``problem``, prepared (with the threshold
+    ``negligible`` for its trivial bound, if given), and the seconds of CPU
     time of its preparation.
     """
     start = time.process_time()
-    piece = prepare_piece(polytope, problem.border, problem.precision, problem.integrand)
+    piece = prepare_piece(polytope, problem.border, problem.precision, problem.integrand,
+                          negligible=NEGLIGIBLE if negligible is None else negligible)
     return piece, time.process_time() - start
 
 
@@ -511,17 +517,29 @@ def refine(task):
         sage: tasks = refine(Refine(problem, inequalities(box), (2.5,)))
         sage: [task.polytope().bounding_box() for task in tasks]
         [((1, 1), (2, 5/2)), ((1, 5/2), (2, 3))]
+
+    The grid of ratio `1.3` cuts the thin box `[1, 1 + 2^{-35}] \times [1,
+    2]` in three, unless it is integrated by its trivial bound, `2^{-35}`,
+    which is below `2^{-30}`::
+
+        sage: thin = Polyhedron(vertices=[(1, 1), (1 + 2^-35, 1), (1, 2), (1 + 2^-35, 2)])
+        sage: len(refine(Refine(problem, inequalities(thin), (1.3,))))
+        3
+        sage: refine(Refine(problem, inequalities(thin), (1.3,), negligible=1))
+        [+/- 2.92e-11]
     """
     problem = task.problem
     polytope = task.polytope()
     start = time.perf_counter()
     grids, piece, seconds = task.grids, task.piece, task.seconds
-    if piece is None and len(grids) != 1:
+    if piece is None and (len(grids) != 1 or task.negligible is not None):
         try:
-            piece, seconds = prepared(polytope, problem)
+            piece, seconds = prepared(polytope, problem, task.negligible)
         except DegreeTooHigh:
             if not grids:
                 raise
+        if len(grids) == 1 and not isinstance(piece, Trivial):
+            piece = None    # not negligible: the fixed grid cuts it
     if piece is None:
         # a fixed grid, or a polytope too wide for one rule
         tasks = [Refine(problem, inequalities(part), grids[1:])

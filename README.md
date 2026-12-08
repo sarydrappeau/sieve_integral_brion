@@ -80,6 +80,17 @@ own. From the repository root, `PYTHONPATH=$PWD sage examples/chen.sage`
 computes those of one file, and `load("examples/chen.sage")` in a Sage session
 started there defines them, as `test_chen_C1(precision=...)` and so on.
 
+`examples/h/` holds the library's computation of $h(\alpha, \beta)$, from the
+preprint *Computing sieve integrals using LattE, and the density of integers
+with a localized divisor* (`computation_of_h.sage`), with the data it reads and
+its sample of values of $\bar h$. The integrals over the slices of the
+polytopes $\Delta_F$ go to `sieve_integral_brion.api.integrate_many` in one
+batch, with the option `"slice_negligible": 1`: a slice whose trivial bound is
+below $2^{-p}$ is bounded by it, as in the library. From that directory,
+`sage computation_of_h.sage` computes the three example values of the library's
+notebook, and `load("computation_of_h.sage")` in a Sage session started there
+defines `h_bar(alpha, beta, 1, precision=(p0, p1))`.
+
 ## Tests
 
 From the repository root:
@@ -88,8 +99,10 @@ From the repository root:
 sage tests/run_tests.sage            # the quick tests
 sage tests/run_tests.sage --long     # all of them
 sage tests/run_tests.sage --long 'examples/*'    # the library's examples
+sage tests/run_tests.sage --long 'h/*'           # the computation of h
 PYTHONPATH=$PWD sage -t --long sieve_integral_brion/*.py sieve_integral_brion/*.pyx
 ```
 
 The examples' tests compare with the library's values, kept in
-`tests/fixtures/example_references.json`.
+`tests/fixtures/example_references.json`, and those of $h$ with
+`tests/fixtures/h_references.json` and the sample `examples/h/hbar-echantillon.json`.

@@ -200,7 +200,11 @@ def integrate_many(tasks, processes=None, field=None, verbose=0):
       dictionary with the keys ``"precision"``, the integer `p` (the
       error on each piece is at most `2^{-p}`), and optionally
       ``"facteur"`` (default: ``"auto"``), as in
-      :func:`sieve_integral`. The polytopes of dimension at most `1`
+      :func:`sieve_integral`, and ``"slice_negligible"``, a positive
+      rational number `s` (default: ``NEGLIGIBLE`` of
+      :mod:`~sieve_integral_brion.pieces`): a polytope whose trivial bound
+      is below `s 2^{-p}` is replaced by it, as one piece, before it is
+      cut. The polytopes of dimension at most `1`
       are integrated in closed form (with no cutting), and those of
       lower dimension than their space are left out. A polytope of
       `\sum_j t_j = 1` of dimension at least `2` whose weight is
@@ -265,7 +269,8 @@ def integrate_many(tasks, processes=None, field=None, verbose=0):
             (polytope, integrand), border = sectioned, False
         ratios = grids(options.get("facteur", "auto"))
         problem = Problem(with_essential_forms(integrand, border), border, precision, field)
-        roots.append(Refine(problem, inequalities(polytope), ratios))
+        roots.append(Refine(problem, inequalities(polytope), ratios,
+                            negligible=options.get("slice_negligible")))
     before = dict(counts)
     values += integrate_pieces(roots, processes)
     if verbose > 0:
@@ -508,7 +513,7 @@ def sieve_integral_harman(polytope_data, buchstab_variables, integrand_polynomia
 
 def sieve_integral_factors(polytope_data, factors, polynomial=None, precision=20,
                            working_precision=None, facteur="auto", processes=None,
-                           verbose=0, nonnegative=False):
+                           verbose=0, nonnegative=False, slice_negligible=None):
     r"""
     Return a RealBall containing `\int_P F(t) \prod_f P_f(L_f(t)) \, dt_1
     \cdots dt_k/(t_1 \cdots t_d)`, where `F` is a polynomial, the `P_f`
@@ -548,6 +553,10 @@ def sieve_integral_factors(polytope_data, factors, polynomial=None, precision=20
     - ``nonnegative`` (default: ``False``) -- whether the integrand is
       non-negative on `P`, which halves its trivial bound.
 
+    - ``slice_negligible`` (default: ``None``) -- as in
+      :func:`integrate_many`: if given, a positive rational number `s`,
+      and `P` is replaced by its trivial bound if that is below `s 2^{-p}`.
+
     OUTPUT: a ball of ``RealBallField(working_precision)``.
 
     EXAMPLES:
@@ -582,6 +591,17 @@ def sieve_integral_factors(polytope_data, factors, polynomial=None, precision=20
         Traceback (most recent call last):
         ...
         ValueError: the argument of a Chebyshev series leaves [-1, 1] on the polytope
+
+    On the thin box `[4, 4 + 2^{-20}] \times [4, 6]`, the integral is
+    `(2 - 5 \log(3/2)) \log(1 + 2^{-22}) \approx -6.5 \cdot 10^{-9}`.
+    Its trivial bound, `2^{-23}`, is below `2^{-20}`::
+
+        sage: thin = Polyhedron(vertices=[(4, 4), (4 + 2^-20, 4), (4, 6), (4 + 2^-20, 6)])
+        sage: sieve_integral_factors(thin, [([0, 1], (-5, 0, 1))], facteur=None)
+        [-7e-9 +/- 7.28e-10]
+        sage: sieve_integral_factors(thin, [([0, 1], (-5, 0, 1))], facteur=None,
+        ....:                        slice_negligible=1)
+        [+/- 1.20e-7]
     """
     polytope, variables, border = weighted_polytope(polytope_data)
     polynomial = parse_polynomial(polynomial, variables, polytope.ambient_dimension())
@@ -590,5 +610,6 @@ def sieve_integral_factors(polytope_data, factors, polynomial=None, precision=20
         return field.zero()
     chebyshev = tuple(ChebyshevAffineFactor(tuple(c), tuple(form)) for c, form in factors)
     integrand = Integrand(polynomial, chebyshev, nonnegative=nonnegative)
-    return integrate_many([polytope_task(polytope, border, integrand, precision, facteur)],
-                          processes, field, verbose)
+    task = polytope_task(polytope, border, integrand, precision, facteur)
+    task[3]["slice_negligible"] = slice_negligible
+    return integrate_many([task], processes, field, verbose)

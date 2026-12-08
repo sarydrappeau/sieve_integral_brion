@@ -1,7 +1,8 @@
 r"""
 Check the cutting of polytopes into pieces and the scheduler: the fixed and
 automatic grids on polytopes whose integral has a closed form, the same
-value with one process and with the pool, big pieces summed in chunks and
+value with one process and with the pool, a polytope bounded as a whole by
+its trivial bound (``slice_negligible``), big pieces summed in chunks and
 summed again when singular, and a polytope of dimension 6 with a cap at
 4 GB of memory.
 """
@@ -136,8 +137,24 @@ def test_cutting_memory():
     assert value.rad() < (int(pieces) + 1) * 2^-entry["precision"], (value, pieces)
 
 
+def test_cutting_slice_negligible():
+    # the trivial bound of [1, 1 + 2^-35] x [1, 2] is 2^-35: above 2^-6 times
+    # the budget 2^-30, below the budget
+    thin = Polyhedron(vertices=[(1, 1), (1 + 2^-35, 1), (1, 2), (1 + 2^-35, 2)])
+    expected = CUTTING_FIELD(1 + 2^-35).log() * CUTTING_FIELD(2).log()
+    for facteur in (None, "auto", 1.3):
+        for negligible, trivial in ((None, 0), (2^-6, 0), (1, 1)):
+            task = cutting_api.polytope_task(thin, False, cutting_pieces.PLAIN, 30, facteur)
+            task[3]["slice_negligible"] = negligible
+            value, change = counted(cutting_api.integrate_many, [task], 1)
+            assert value.overlaps(expected), (facteur, negligible, value)
+            assert change["trivial"] == trivial, (facteur, negligible, change)
+            assert trivial or change["pieces"] >= 1, (facteur, negligible, change)
+
+
 TESTS = {
     "cutting/grids": (test_cutting_grids, ("quick",)),
+    "cutting/slice-negligible": (test_cutting_slice_negligible, ("quick",)),
     "cutting/processes": (test_cutting_processes, ("quick",)),
     "cutting/singular-chunks": (test_cutting_singular_chunks, ("quick",)),
     "cutting/memory": (test_cutting_memory, ("long",)),
